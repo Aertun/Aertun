@@ -784,3 +784,36 @@ func BenchmarkFanoutHuntPrunedParallel(b *testing.B) {
 		b.Fatalf("found %d events", n)
 	}
 }
+
+// A segment still being written may end in half a line: the reader takes
+// the store as it stood before that line, and does not fail on it. The CI
+// run that caught this saw the race; this is the state it raced into.
+func TestAReaderSkipsALineStillBeingWritten(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+	s, err := Open(dir, Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.AppendBatch([]telemetry.Event{varied(now, time.Time{}, 1), varied(now, time.Time{}, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	segs := s.Segments()
+	if len(segs) == 0 || segs[len(segs)-1].Sealed() {
+		t.Fatal("no open segment")
+	}
+	f, err := os.OpenFile(filepath.Join(dir, segs[len(segs)-1].Name), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"message":"half a li`)
+	f.Close()
+	n := 0
+	if err := s.Range(time.Time{}, time.Time{}, func(telemetry.Event) error { n++; return nil }); err != nil {
+		t.Fatalf("a read failed on a line still being written: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("read %d events, want the 2 whole ones", n)
+	}
+}
