@@ -206,6 +206,23 @@ Unreleased
   every path they name is inside the project; they were "not recognised"
   before, though each path was already checked.
 
+* A tree snapshot of a repository now keeps git's own state beside the
+  files: where HEAD points, every ref and reflog, the index, the
+  configuration, and a rebase or merge half done.  A reset, a commit, a
+  checkout or a branch made or deleted moves these, not git's objects,
+  and an undo or a recall that put the files back without them left the
+  branch where the agent took it.  A restore puts them back, and removes
+  a branch or a ref made since, only when git is not at work in the
+  repository (no .lock) and every commit the restored refs name is still
+  there, loose or packed: a commit a gc has pruned is named, and the
+  pointers are left as they are.  Objects are never copied; they are only
+  ever added to.  A git command that changes the repository's state is
+  held only by a snapshot with that state, so in a linked worktree (whose
+  refs are elsewhere) it is not counted as put back, and one aimed at
+  another repository (-C, --git-dir, or a cd into a nested repository)
+  is rated unknown.  `git branch -D` and `git stash drop` are still asked
+  about: a gc can prune an old branch's commits before an undo.
+
 * A read of the event store beside a writer no longer fails on the line
   the writer is part way through.  A segment still being appended to may
   end in an unfinished line; it is now left until it is whole, and the

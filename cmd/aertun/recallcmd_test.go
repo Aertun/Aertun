@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aertun/aertun/internal/aep"
+	"github.com/aertun/aertun/internal/gittest"
 	"github.com/aertun/aertun/internal/pack"
 	"github.com/aertun/aertun/internal/recall"
 	"github.com/aertun/aertun/internal/receiptlog"
@@ -214,4 +215,53 @@ func listingOf(t *testing.T, dir string) string {
 		return nil
 	})
 	return strings.Join(lines, "\n")
+}
+
+// A session that moves git's pointers, a reset and a commit, is put back
+// pointers and all, and the certificate counts both calls as put back.
+func TestRecallPutsBackARepositorysPointers(t *testing.T) {
+	proj := filepath.Join(t.TempDir(), "proj")
+	git := gittest.Repo(t, proj)
+	root, key, pub := hookSite(t)
+	head := git("rev-parse", "HEAD")
+
+	call := func(command string, do func()) {
+		input := map[string]any{"command": command}
+		guarded(t, root, proj, "Bash", input)
+		do()
+		post := strings.Replace(guardEvent(t, proj, "Bash", input), `"PreToolUse"`, `"PostToolUse"`, 1)
+		if err := runHook(t, root, post, "--agent", "watcher", "--key", key, "--issuer", "https://dev.test/cc"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call("git reset --hard HEAD~1", func() { git("reset", "-q", "--hard", "HEAD~1") })
+	call("git commit -am 'the agent'", func() {
+		os.WriteFile(filepath.Join(proj, "app.py"), []byte("the agent's\n"), 0o644)
+		git("commit", "-qam", "the agent")
+	})
+	if git("rev-parse", "HEAD") == head {
+		t.Fatal("the session moved nothing")
+	}
+
+	asAdmin(t, root)
+	jsonOut(t)
+	cert := filepath.Join(t.TempDir(), "recall.json")
+	if err := recallExecute(root, key, cert); err != nil {
+		t.Fatal(err)
+	}
+	if got := git("rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD is %s, not %s", got, head)
+	}
+	if got := git("status", "--porcelain"); got != "" {
+		t.Fatalf("the tree and the index do not agree with HEAD:\n%s", got)
+	}
+	b, _ := os.ReadFile(cert)
+	pk, _ := pack.LoadPublicKey(pub)
+	c, err := recall.Verify(b, pk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Standing() != 0 || len(c.Actions) != 2 {
+		t.Fatalf("the certificate: %+v", c.Actions)
+	}
 }

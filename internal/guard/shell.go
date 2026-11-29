@@ -68,6 +68,10 @@ type Verdict struct {
 	// redirect, sed -i and the like. Where no snapshot can be taken, these
 	// are the calls worth a question.
 	Removes bool
+	// Git is whether it changes the state of the repository at the root:
+	// a commit, a reset, a checkout, a branch, the index. A snapshot holds
+	// all it may change only with git's state beside the tree.
+	Git bool
 }
 
 // The sentences each reach is explained by, when nothing more particular
@@ -90,6 +94,7 @@ type finding struct {
 	reach   Reach
 	why     string
 	removes bool
+	git     bool // it changes the state of the repository at the root
 }
 
 func (f *finding) raise(r Reach, why string) {
@@ -101,6 +106,7 @@ func (f *finding) raise(r Reach, why string) {
 func (f *finding) add(g finding) {
 	f.raise(g.reach, g.why)
 	f.removes = f.removes || g.removes
+	f.git = f.git || g.git
 }
 
 // readOnlyCommands cannot change anything as they are called here. A
@@ -328,7 +334,7 @@ func ClassifyIn(command, cwd, root string) Verdict {
 			f.why = whyUnknown
 		}
 	}
-	return Verdict{Reach: f.reach, Why: f.why, Snapshot: true, Removes: f.removes}
+	return Verdict{Reach: f.reach, Why: f.why, Snapshot: true, Removes: f.removes, Git: f.git}
 }
 
 // place is where a command runs, and the root its snapshot covers.
@@ -361,7 +367,7 @@ func classifyText(text string, at place, v vars, depth int) finding {
 	if opaqueSyntax.MatchString(stripped) {
 		f.raise(Unknown, whyOpaque)
 	}
-	away := false
+	away, nested := false, false
 	for i, c := range cmds {
 		// Each command as it will run, its variables given every value the
 		// command gave them, against the one-way doors and the rules that
@@ -381,7 +387,11 @@ func classifyText(text string, at place, v vars, depth int) finding {
 		f.add(simpleFinding(c, at, v, depth))
 		f.add(heredocFinding(cmds, i, at, v, depth))
 		away = away || navigatesAway(c, at, v)
+		nested = nested || entersNestedRepo(c, at, v)
 		bind(c, v)
+	}
+	if nested && f.git && f.reach < Unknown {
+		f.raise(Unknown, whyNestedRepo)
 	}
 	// Once the shell has left the root, a later write lands where the
 	// snapshot does not reach.
@@ -687,6 +697,14 @@ func commandFinding(c simple, at place, v vars, depth int) (f finding, movedAway
 	r, why := commandReach(name, args, at, v, depth)
 	if r == ReadOnly {
 		return f, movedAway
+	}
+	if name == "git" {
+		// A git command that is not a read changes the repository's state,
+		// which a snapshot holds only for the repository at its root.
+		f.git = true
+		if elsewhere := gitElsewhere(args, at); elsewhere != "" && r < Unknown {
+			r, why = Unknown, elsewhere
+		}
 	}
 	if why == "" {
 		why = map[Reach]string{Local: whyLocal, Unknown: whyUnknown, Escapes: whyOutside}[r]
@@ -1057,6 +1075,67 @@ func gitReach(args []string, at place, v vars, depth int) (Reach, string) {
 		}
 	}
 	return worse(Local, "")
+}
+
+// gitElsewhere says why a git command works on a repository other than the
+// one at the snapshot's root, or "": one its options name, or a nested
+// repository it runs in. Neither repository's state is held.
+func gitElsewhere(args []string, at place) string {
+	for i := 0; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
+		a := args[i]
+		for _, o := range []string{"-C", "--git-dir", "--work-tree", "--namespace"} {
+			if a == o || strings.HasPrefix(a, o+"=") {
+				return "works on a repository its options name, whose state the snapshot may not hold"
+			}
+		}
+		if globalOptions["git"][a] {
+			i++ // its value
+		}
+	}
+	if at.root != "" && at.cwd != "" && inNestedRepo(at.cwd, at.root) {
+		return whyNestedRepo
+	}
+	return ""
+}
+
+const whyNestedRepo = "works in a repository nested in the project, whose state the snapshot does not hold"
+
+// inNestedRepo reports whether dir is in a repository nested in root: a
+// .git between it and root, root's own not counted.
+func inNestedRepo(dir, root string) bool {
+	root = resolveRoot(root)
+	for d := resolveRoot(dir); d != root && strings.HasPrefix(d, root+string(filepath.Separator)); d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// entersNestedRepo reports whether c moves the shell into a repository
+// nested in the root. The classifier reads every path from where the call
+// starts, so a git command after such a cd is taken to work there: a cd
+// in a pipeline, which moves nothing, is counted too, the cautious way.
+func entersNestedRepo(c simple, at place, v vars) bool {
+	if at.root == "" || len(c.words) < 2 || (c.words[0] != "cd" && c.words[0] != "pushd") {
+		return false
+	}
+	for _, a := range c.words[1:] {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		values, known := expand(a, v)
+		if !known {
+			return false // the cd's own check says where it may go
+		}
+		for _, p := range values {
+			if real, ok := resolveArg(p, at); ok && inNestedRepo(real, at.root) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 var ghReadOnlyVerbs = set("list", "view", "status", "diff", "checks", "search", "browse", "token")

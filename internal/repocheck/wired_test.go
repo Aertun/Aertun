@@ -74,6 +74,10 @@ var notImported = map[string]string{
 	// package it serves (internal/collector) is wired through this binary's
 	// inbound endpoint.
 	"cmd/aertun-collector": "a binary, not a library: built beside this one, never imported",
+	// Tests run a real git through it, the guard's and recall's alike, so
+	// how git is cut off from the machine's configuration and hooks is
+	// written once. Nothing but a test has a reason to run git here.
+	"internal/gittest": "for tests only: imported by the guard's and recall's tests, which run a real git",
 }
 
 // importGraph returns which packages are imported from outside themselves, and

@@ -121,9 +121,12 @@ func takeGuardSnapshot(root string, a guard.Assessment, proj string) (*guard.Sna
 		return nil, "the snapshot store could not be opened: " + err.Error()
 	}
 	var snap *guard.Snapshot
-	if a.Files != nil {
+	switch {
+	case a.Files != nil:
 		snap, err = st.TakeFiles(a.Files, proj, a.Summary)
-	} else {
+	case a.Git:
+		snap, err = st.TakeTreeForGit(proj, a.Summary)
+	default:
 		snap, err = st.TakeTree(proj, a.Summary)
 	}
 	if err != nil {

@@ -183,6 +183,13 @@ type Snapshot struct {
 	// Summary is what the call was, in words, kept here and not in the
 	// audit log: a command's text can carry a credential.
 	Summary string `json:"summary,omitempty"`
+	// Git is the repository's own state beside a tree: HEAD, the refs and
+	// reflogs, the index (gitstate.go). GitSkipped says why it is not held
+	// in a repository, and NeedsGit that the call changes it, so that a
+	// snapshot without it does not hold all the call may change.
+	Git        *GitState `json:"git,omitempty"`
+	GitSkipped string    `json:"git_skipped,omitempty"`
+	NeedsGit   bool      `json:"needs_git,omitempty"`
 	// Digest is the SHA-256 of the record as stored, for holding it to
 	// what the audit log recorded of it.
 	Digest string `json:"-"`
@@ -203,9 +210,11 @@ type File struct {
 func (s *Snapshot) Restorable() bool { return s.Kind == "files" || s.Kind == "tree" }
 
 // Complete reports whether everything the call may change is held: a
-// tree, or every file named.
+// tree, with git's state when the call changes a repository's, or every
+// file named. With no repository at the root there is none above it
+// either (ProjectRoot stops at the nearest), so nothing of git's to hold.
 func (s *Snapshot) Complete() bool {
-	if !s.Restorable() {
+	if !s.Restorable() || s.NeedsGit && s.Git == nil && s.GitSkipped != "" {
 		return false
 	}
 	for _, f := range s.Files {
@@ -274,18 +283,29 @@ func (st *Store) TakeFiles(paths []string, root, summary string) (*Snapshot, err
 	return s, st.save(s)
 }
 
-// TakeTree keeps the tree under root. A root too broad to be a project,
-// one within the deployment's own records, or a tree past the bounds, is
-// not snapshotted, and the snapshot says so rather than claiming to hold
-// what it does not.
+// TakeTree keeps the tree under root, and git's state when root is a
+// repository. A root too broad to be a project, one within the
+// deployment's own records, or a tree past the bounds, is not
+// snapshotted, and the snapshot says so rather than claiming to hold what
+// it does not.
 func (st *Store) TakeTree(root, summary string) (*Snapshot, error) {
+	return st.takeTree(root, summary, false)
+}
+
+// TakeTreeForGit is TakeTree before a call that changes git's state: the
+// snapshot is complete only if it holds that state.
+func (st *Store) TakeTreeForGit(root, summary string) (*Snapshot, error) {
+	return st.takeTree(root, summary, true)
+}
+
+func (st *Store) takeTree(root, summary string, needsGit bool) (*Snapshot, error) {
 	unlock, err := st.lock()
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
 	real := resolveRoot(root)
-	s := &Snapshot{ID: newID(), Kind: "none", Root: real, At: st.now().UTC(), Summary: summary}
+	s := &Snapshot{ID: newID(), Kind: "none", Root: real, At: st.now().UTC(), Summary: summary, NeedsGit: needsGit}
 	if why := st.refusesRoot(real); why != "" {
 		s.Covers = why
 		return s, st.save(s)
@@ -301,10 +321,17 @@ func (st *Store) TakeTree(root, summary string) (*Snapshot, error) {
 		}
 		return nil, err
 	}
+	s.Git, s.GitSkipped = captureGit(w)
 	st.saveCache(real, w.fresh)
 	s.Kind, s.Tree, s.Count = "tree", tree, w.files
-	s.Covers = fmt.Sprintf("%d files under %s, git-ignored ones too; not .git or regenerable directories (%s)",
+	s.Covers = fmt.Sprintf("%d files under %s, git-ignored ones too; not .git's objects or regenerable directories (%s)",
 		w.files, real, strings.Join(sortedKeys(excludedDirs), ", "))
+	switch {
+	case s.Git != nil:
+		s.Covers += "; git's refs, reflogs and index"
+	case s.GitSkipped != "":
+		s.Covers += "; " + s.GitSkipped
+	}
 	if w.skipped > 0 {
 		s.Covers += fmt.Sprintf("; %d file(s) over %d bytes left as they are", w.skipped, MaxFile)
 	}
@@ -678,6 +705,9 @@ func (st *Store) Restore(s *Snapshot, dryRun bool) (Result, error) {
 		if err := r.dir(".", s.Tree); err != nil {
 			return r.res, err
 		}
+		if s.Git != nil {
+			r.restoreGit(s.Git)
+		}
 		return r.res, nil
 	}
 	return Result{}, fmt.Errorf("nothing to restore: %s", s.Covers)
@@ -991,6 +1021,11 @@ func (st *Store) sweep(snaps []*Snapshot) int64 {
 	for _, s := range snaps {
 		for _, f := range s.Files {
 			live[f.Blob] = true
+		}
+		if s.Git != nil {
+			for _, f := range s.Git.Files {
+				live[f.Blob] = true
+			}
 		}
 		if s.Tree != "" {
 			st.mark(s.Tree, live)

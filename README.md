@@ -334,7 +334,9 @@ aertun recall claude-code --execute --why "prompt-injected" \
 The snapshots are Aertun's own, content-addressed and kept beside the store
 for seven days. They need no git, cover git-ignored files such as `.env`,
 and never include the store itself, so an undo cannot roll back the audit
-log. A restore will not write through a link the agent left, and restores
+log. In a repository they keep git's refs, reflogs and index too, so an
+undo after `git reset --hard` or a stray commit puts the branch back with
+the files. A restore will not write through a link the agent left, and restores
 only a snapshot record the audit log holds unchanged. The classification is
 irredux's, ported and tightened.
 
