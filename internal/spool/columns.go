@@ -776,7 +776,7 @@ func scanDecoded(f *os.File, seg Segment, from, to time.Time,
 	row.name = seg.Name
 	row.buf = &lineBuf{f: f}
 	row.off = -1
-	return scanEvents(f, seg.Name, 1, func(e telemetry.Event) error {
+	return scanEvents(f, seg, 1, func(e telemetry.Event) error {
 		i := n
 		n++
 		if !withinArrival(e, from, to) {
