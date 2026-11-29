@@ -253,7 +253,15 @@ var commandNeeds = map[string]need{
 	// key, to the receipt log: the agent speaking for itself, which every
 	// reconciliation then holds against what others saw. It runs as the
 	// agent, on every tool call, with no token to present.
-	"hook": {why: "it is the agent's own account, signed with the agent's key and appended where every other party's receipts are held against it; the kill switch it reads can only refuse"},
+	"hook": {why: "it is the agent's own account, signed with the agent's key and appended where every other party's receipts are held against it; the kill switch it reads can only refuse, and the guard can only add a question"},
+	// What the guard recorded is read from the audit log, as the log is.
+	"hook log": {action: auth.ActView},
+	// An undo puts files on this machine back from snapshots taken of them
+	// here, and records that it did.
+	"hook undo":    {why: "it writes back files the person running it could write, from snapshots of those files taken on this machine, and records the undo"},
+	"hook explain": {why: "it classifies a command given on the command line and opens no store"},
+	"hook rules":   {why: "it lists the patterns compiled into this program and opens no store"},
+	"hook install": {why: "it edits the caller's own Claude Code settings file, which the caller could edit by hand, and opens no store"},
 	// A backup holds every secret the store has: an administrator's, and
 	// the command asks for it again itself. A restore writes a new
 	// directory from a file and a passphrase the caller holds, and opens no
@@ -813,13 +821,14 @@ var commandAreas = map[string]string{
 	"siem": auth.AreaLog, "automate": auth.AreaSecurity, "inbound": auth.AreaSecurity,
 	"auditlog": auth.AreaLog, "compliance": auth.AreaLog, "bench": auth.AreaSecurity,
 	"windtunnel": auth.AreaSecurity, "proof": auth.AreaSecurity, "verdict": auth.AreaSecurity,
-	"chain":   auth.AreaSecurity,
-	"mdr":     auth.AreaSecurity,
-	"receipt": auth.AreaSecurity,
-	"witness": auth.AreaSecurity,
-	"proxy":   auth.AreaSecurity,
-	"twin":    auth.AreaSecurity,
-	"forge":   auth.AreaSecurity, "forge verify": auth.AreaLog,
+	"chain":    auth.AreaSecurity,
+	"mdr":      auth.AreaSecurity,
+	"receipt":  auth.AreaSecurity,
+	"witness":  auth.AreaSecurity,
+	"proxy":    auth.AreaSecurity,
+	"hook log": auth.AreaLog,
+	"twin":     auth.AreaSecurity,
+	"forge":    auth.AreaSecurity, "forge verify": auth.AreaLog,
 	"alert": auth.AreaSecurity,
 }
 

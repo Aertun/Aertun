@@ -922,6 +922,14 @@ func TestEveryRemovalFlagIsReachableFromTheInterface(t *testing.T) {
 		// for the register's own reason (the row above): it is read through
 		// the people and audit surfaces until the review that reviews the
 		// register arrives.
+		// Takes the aertun hook back out of Claude Code's settings: the
+		// caller's own file on the caller's own machine, as installing it is.
+		"hook install.remove": {
+			Why: "it edits the caller's own Claude Code settings on their own " +
+				"machine, where the hook runs; the console is not on that machine",
+			NoMCP: "an agent removing the hook that guards and receipts it would " +
+				"be the agent switching off its own oversight",
+		},
 		"allow.remove": {
 			Why: "narrowing an agent's reach is an operator's decision at the " +
 				"register, read back through the people and audit surfaces; " +

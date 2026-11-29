@@ -295,20 +295,15 @@ aertun receipt reconcile *.t.cose --key auditor.key --issuer https://auditor.exa
   --expect https://mcp.example/mcp=target --issuer-key ... --out reconciliation.cose
 ```
 
-**Five minutes to a coding agent with a kill switch and receipts.** Register
-the agent, set up the log, and add one command to Claude Code's hooks
-(`~/.claude/settings.json`, or a project's `.claude/settings.json`):
+**Five minutes to a coding agent with a kill switch, an undo and receipts.**
+Register the agent, set up the log, and install the hook in Claude Code's
+settings:
 
 ```bash
 aertun agent add claude-code --owner you@example.com --allow aertun_read
 aertun receipt init --log-name https://aertun.example/receipts
-```
-
-```json
-{"hooks": {
-  "PreToolUse":         [{"matcher": "*", "hooks": [{"type": "command", "command": "aertun hook claude-code --agent claude-code --key ~/.aertun/agent.key --issuer https://you.example/claude-code --mcp aertun=https://aertun.example/mcp"}]}],
-  "PostToolUse":        [{"matcher": "*", "hooks": [{"type": "command", "command": "...the same command..."}]}],
-  "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "...the same command..."}]}]}}
+aertun hook install --agent claude-code --key ~/.aertun/agent.key \
+  --issuer https://you.example/claude-code --mcp aertun=https://aertun.example/mcp
 ```
 
 Every tool call the agent makes then gets a signed receipt in its own
@@ -316,6 +311,28 @@ numbered sequence. `aertun agent disable claude-code --why "…"` refuses its
 next call, and every call after it. A call to an MCP server that receipts
 its own side, as Aertun's agent interface does, reconciles against the
 server's account.
+
+Before a call that may change the working tree, the hook takes a snapshot
+of it, and asks you only when nothing local could take the call back: a
+push, a publish, a cloud or cluster change, a request that sends data, a
+write outside the project, a change to git's history or hooks. It asks too
+when no snapshot could be taken. `rm -rf build/` is snapshotted and goes
+ahead; `git push --force` is asked about. It never answers *allow*, so it
+can only add a question your own settings would not have asked. When
+something goes wrong:
+
+```bash
+aertun hook log      # what the agent did, and what can be put back
+aertun hook undo     # the project as it was before the last guarded call (undoable too)
+aertun hook explain "curl -X POST https://api.example/charge -d amount=500"
+```
+
+The snapshots are Aertun's own, content-addressed and kept beside the store
+for seven days. They need no git, cover git-ignored files such as `.env`,
+and never include the store itself, so an undo cannot roll back the audit
+log. A restore will not write through a link the agent left, and restores
+only a snapshot record the audit log holds unchanged. The classification is
+irredux's, ported and tightened.
 
 The transparency log answers each registration with an RFC 9942 receipt
 in each of its algorithms, Ed25519 and ML-DSA-65, and both are required.

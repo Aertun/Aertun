@@ -114,6 +114,48 @@ Unreleased
   after a "--": what follows it is another program's command line, and
   `aertun proxy -- SERVER --token X` passed X to Aertun, not the server.
 
+* `aertun hook claude-code` guards as well as receipts: irredux's guard,
+  ported.  Before a call that may change the working tree it takes a
+  snapshot, and it asks the person only before a one-way door, a call no
+  local snapshot can take back: a push, a publish, a cloud or cluster
+  change, a request that sends data, a write outside the project, a change
+  to git's own history or to the hooks and configuration git runs.  It
+  also asks when a call needed a snapshot and none could be taken, since
+  going ahead unasked would be going ahead with no undo.  It never answers
+  allow, so installing it only ever adds a question.  The classifier
+  reads a command as a shell does: tokenized with its quoting, operators,
+  redirects and heredocs, each command matched as it will run, quotes off
+  and the tool's global options out (`git -C . push`, `kubectl -n prod
+  delete`); variables expanded, the command's own included, a path
+  through one that cannot be read counting as outside; strings run as
+  commands (sh -c, watch, trap, git -c core.fsmonitor=...) and code fed to
+  an interpreter by a heredoc classified too.  Text it cannot read
+  statically makes a command at least unknown and skips no other check.
+  Holes found in irredux are closed: `ls & rm -rf ~` and `rm -rf ~ > out`
+  are not read as their harmless part, a heredoc marker in quotes or a
+  comment no longer hides the lines after it, and sed -i, find -delete or
+  -exec, tee, sort -o, uniq IN OUT, watch, trap, rg --pre and awk with
+  system() are not read-only.  The snapshots are Aertun's own, with no
+  git: content-addressed blobs and a tree object per directory, so an
+  unchanged directory costs nothing, kept seven days and at most 2 GiB
+  beside the store, 0700.  irredux's git snapshot ran any clean filter the
+  repository configured, which an agent can configure with an ordinary
+  edit; these run nothing.  They cover git-ignored files, never the
+  deployment's own records, and a restore goes through an os.Root on the
+  project, so no link the agent leaves, before the restore or during it,
+  takes a write outside it.  Each guarded call is in the audit log
+  (hook.guarded) with its snapshot and the snapshot record's digest; an
+  undo restores only a record the log holds unchanged, refuses a root too
+  broad to be a project, and snapshots the tree first, so it can itself be
+  undone.  The command's text is kept with the snapshot, not in the log,
+  which is exported.  `aertun hook log` shows what was done and what can
+  be put back, `undo` puts back the newest call in the project here
+  (hook.undone), `explain` classifies a command without running it,
+  `rules` lists the one-way doors, and `install` writes the hook into
+  Claude Code's settings, touching only its own hooks, through a link
+  when the settings are one.  An event the kill switch cannot read (not
+  JSON, or past 16 MiB) is now refused before a call, not passed.
+
 * `aertun research export` writes the dataset a paper's figures are drawn
   from, so that every figure traces back to a signed file.  It holds
   eleven tables, one JSON Lines file each: the events in the window by

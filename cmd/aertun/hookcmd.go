@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +37,9 @@ import (
 //     standard error, which is how a hook says no. Every other exit lets
 //     the call go ahead, so this command refuses by exit 2 and nothing
 //     else.
+//   - Then the guard (hookguard.go): a snapshot of what the call may
+//     change, and, only for a one-way door nothing local can take back, a
+//     question to the person. It never answers allow.
 //   - After it ran, an AEP action receipt from the agent's vantage is
 //     signed with the agent's key and appended to the receipt log,
 //     numbered in the agent's own sequence, with the outcome the event
@@ -45,7 +49,7 @@ import (
 //     built-in tool is receipted under --target.
 //
 // The settings, in ~/.claude/settings.json or a project's
-// .claude/settings.json:
+// .claude/settings.json, which `aertun hook install` writes:
 //
 //	{"hooks": {
 //	  "PreToolUse":         [{"matcher": "*", "hooks": [{"type": "command", "command": "aertun hook claude-code --agent NAME --key F --issuer URI"}]}],
@@ -65,15 +69,36 @@ type errHookDeny struct{ reason string }
 func (e errHookDeny) Error() string { return e.reason }
 
 type hookEvent struct {
-	Event string          `json:"hook_event_name"`
-	Tool  string          `json:"tool_name"`
-	Input json.RawMessage `json:"tool_input"`
+	Event     string          `json:"hook_event_name"`
+	Tool      string          `json:"tool_name"`
+	Input     json.RawMessage `json:"tool_input"`
+	SessionID string          `json:"session_id"`
+	ToolUseID string          `json:"tool_use_id"`
+	Cwd       string          `json:"cwd"`
 }
 
-const hookUsage = `usage: aertun hook claude-code --agent NAME --key F --issuer URI [--target URI] [--mcp SERVER=URL]...`
+const hookUsage = `usage:
+  aertun hook claude-code --agent NAME --key F --issuer URI [--target URI] [--mcp SERVER=URL]...
+  aertun hook install --agent NAME --key F --issuer URI [--mcp SERVER=URL]... [--scope user|project] [--remove]
+  aertun hook log [-n 20] | undo [SNAPSHOT] [--dry-run] | explain "COMMAND" [--cwd DIR] | rules`
 
 func cmdHook(root string, args []string) error {
-	if len(args) == 0 || args[0] != "claude-code" {
+	if len(args) == 0 {
+		return errors.New(hookUsage)
+	}
+	switch args[0] {
+	case "explain":
+		return hookExplain(args[1:])
+	case "rules":
+		return hookRules()
+	case "log":
+		return hookLog(root, args[1:])
+	case "undo":
+		return hookUndo(root, args[1:])
+	case "install":
+		return hookInstall(root, args[1:])
+	case "claude-code":
+	default:
 		return errors.New(hookUsage)
 	}
 	fs := flag.NewFlagSet("hook claude-code", flag.ContinueOnError)
@@ -94,16 +119,30 @@ func cmdHook(root string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(body) > MaxHookInput {
-		return fmt.Errorf("the hook's event is past %d bytes", MaxHookInput)
-	}
 	var ev hookEvent
-	if err := json.Unmarshal(body, &ev); err != nil {
-		return fmt.Errorf("the hook's event is not JSON: %w", err)
+	unread := ""
+	switch {
+	case len(body) > MaxHookInput:
+		unread = fmt.Sprintf("the hook's event is past %d bytes", MaxHookInput)
+	case json.Unmarshal(body, &ev) != nil:
+		unread = "the hook's event is not JSON"
+	}
+	if unread != "" {
+		// An event the kill switch cannot read must not let a call run
+		// past it: refused, unless it plainly says it comes after a call
+		// that has already run. Claude Code writes the event's name near
+		// the start, before the tool's input.
+		if name := firstEventName(body[:min(len(body), 64<<10)]); name == "PostToolUse" || name == "PostToolUseFailure" {
+			return errors.New(unread + ", so the call it reports is not receipted")
+		}
+		return errHookDeny{"aertun: " + unread + ", so the kill switch cannot read it and the call is refused"}
 	}
 	switch ev.Event {
 	case "PreToolUse":
-		return hookGate(root, *agent)
+		if err := hookGate(root, *agent); err != nil {
+			return err
+		}
+		return guardBefore(root, *agent, ev)
 	case "PostToolUse", "PostToolUseFailure":
 		if *keyAt == "" || *issuer == "" {
 			return errors.New("receipts need --key and --issuer\n" + hookUsage)
@@ -245,4 +284,27 @@ func nextSeq(dir, issuer string) (uint64, error) {
 		return nil
 	})
 	return n, err
+}
+
+// firstEventName is the value of the first "hook_event_name" member in an
+// event too large or too broken to parse, or "". Claude Code writes it
+// before the tool's input, so a later one in the input does not count.
+func firstEventName(b []byte) string {
+	i := bytes.Index(b, []byte(`"hook_event_name"`))
+	if i < 0 {
+		return ""
+	}
+	rest := bytes.TrimLeft(b[i+len(`"hook_event_name"`):], " \t\r\n")
+	if len(rest) == 0 || rest[0] != ':' {
+		return ""
+	}
+	rest = bytes.TrimLeft(rest[1:], " \t\r\n")
+	if len(rest) == 0 || rest[0] != '"' {
+		return ""
+	}
+	end := bytes.IndexByte(rest[1:], '"')
+	if end < 0 {
+		return ""
+	}
+	return string(rest[1 : 1+end])
 }
