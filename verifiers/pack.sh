@@ -8,7 +8,8 @@
 # each from a copy of its directory beside the repository's LICENSE and
 # NOTICE, so the tree is left as it was. Then it installs each package the
 # way a user would and refuses unless the installed command decides every
-# one of the protocol's vectors as the protocol requires, the module imports
+# one of the protocol's and the recall certificate's vectors (both suites
+# are in `aertun conform`) as they require, the module imports
 # as a program would import it, and the package holds what it should and
 # nothing else.
 #

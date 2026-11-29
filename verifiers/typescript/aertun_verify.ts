@@ -10,12 +10,14 @@
 // no code with the Go or the Python implementation.
 //
 //   node aertun_verify.ts VECTOR.json     exit 0 if the vector verifies
+//   node aertun_verify.ts recall CERTIFICATE.json PUBLIC-KEY.json
+//                                         a recall certificate (spec/recall/v1)
 //
 // so `aertun conform --verifier "node aertun_verify.ts"` runs the protocol's
 // test vectors against it. Only erasable TypeScript syntax is used, so Node
 // runs the file as it is.
 
-import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
@@ -648,9 +650,198 @@ export function checkReconciliation(raw: Uint8Array, inputs: Input[]): string {
 
 type VectorKey = { alg: number; public: string };
 export type Vector = {
-  kind: string; valid: boolean; target?: string; tool?: string; args?: string; args_digest?: string; digest?: string;
+  kind?: string; valid: boolean; target?: string; tool?: string; args?: string; args_digest?: string; digest?: string;
   statement?: string; issuer_keys?: Record<string, VectorKey>; log_keys?: VectorKey[]; inputs?: string[]; verdict?: string;
+  certificate?: string; public_key?: DualKey;
 };
+
+// -- recall certificates (spec/recall/v1) ---------------------------------------
+
+export const RECALL = "aertun/recall/v1";
+const RECALL_PREDICATE = "https://aertun.github.io/recall/v1";
+const IN_TOTO = "https://in-toto.io/Statement/v1";
+const DSSE_PAYLOAD = "application/vnd.in-toto+json";
+const MAX_CERTIFICATE = 16 << 20;
+const INSTANT_ANY = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d{1,9})?(Z|[+-](\d\d):(\d\d))$/;
+
+export type DualKey = { ed25519: string; mldsa_65: string };
+// Each object's members: name -> [required, type]. A type is "str", "bool",
+// "int", "instant", ["list", type], another object's members, or null for a
+// value the caller checks itself.
+type Shape = "str" | "bool" | "int" | "instant" | ["list", Shape] | Members | null;
+type Members = { [name: string]: [boolean, Shape] };
+
+const REVOCATION: Members = { node: [true, "str"], kind: [true, "str"], done: [true, "bool"], detail: [false, "str"] };
+const UNDO: Members = {
+  snapshot: [true, "str"], digest: [true, "str"], kind: [true, "str"], root: [true, "str"], at: [true, "instant"],
+  paths: [false, ["list", "str"]], why: [true, "str"], done: [true, "bool"], before: [false, "str"],
+  restored: [true, "int"], removed: [true, "int"], problems: [false, ["list", "str"]],
+};
+const ITEM: Members = {
+  index: [true, "int"], at: [true, "instant"], issuer: [true, "str"], vantage: [true, "str"], tool: [true, "str"],
+  target: [true, "str"], outcome: [false, "str"], covered: [true, "bool"], why: [true, "str"],
+};
+const CERTIFICATE: Members = {
+  format: [true, "str"], at: [true, "instant"], by: [true, "str"], issuer: [true, "str"], why: [true, "str"],
+  node: [true, "str"], subtree: [true, ["list", "str"]], revoke: [true, ["list", REVOCATION]],
+  undo: [true, ["list", UNDO]], actions: [true, ["list", ITEM]], note: [false, "str"],
+};
+const ENVELOPE: Members = {
+  payloadType: [true, "str"], payload: [true, "str"], signatures: [true, ["list", { keyid: [true, "str"], sig: [true, "str"] }]],
+};
+const FILE: Members = { format: [true, "str"], envelope: [true, ENVELOPE] };
+const STATEMENT: Members = {
+  _type: [true, "str"], subject: [true, ["list", { name: [true, "str"], digest: [true, { sha256: [true, "str"] }] }]],
+  predicateType: [true, "str"], predicate: [true, null],
+};
+
+// strictJSON reads one JSON text as the Go and Python verifiers do: no
+// member twice, no lone surrogate, and every number written as an integer,
+// since this format has no other kind (JSON.parse alone reads 3.0 as 3).
+function strictJSON(text: string, what: string): unknown {
+  try {
+    parseJSON(text);
+    return JSON.parse(text, function (this: unknown, _k: string, v: unknown, ctx?: { source?: string }) {
+      if (typeof v === "number" && !/^-?(0|[1-9]\d*)$/.test(ctx?.source ?? "")) throw new Invalid("a number that is not an integer");
+      return v;
+    });
+  } catch (e) {
+    throw new Invalid(`${what} is not JSON this format reads: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function validInstant(s: string): boolean {
+  const mt = INSTANT_ANY.exec(s);
+  if (!mt) return false;
+  const [y, mo, d, h, mi, se] = mt.slice(1, 7).map(Number);
+  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= days && h < 24 && mi < 60 && se < 60)) return false;
+  return mt[9] === undefined || (Number(mt[9]) < 24 && Number(mt[10]) < 60);
+}
+
+function shaped(v: unknown, t: Shape, where: string): void {
+  const inner = where.startsWith("the ") ? where.slice(4) : where;
+  if (t === null) return;
+  if (typeof t === "object" && !Array.isArray(t)) {
+    if (v === null) return; // null is an absent object, as Go reads it
+    if (typeof v !== "object" || Array.isArray(v)) throw new Invalid(where + " is not an object");
+    const o = v as Record<string, unknown>;
+    for (const k of Object.keys(o)) {
+      if (!Object.hasOwn(t, k)) throw new Invalid(`${where} has a member ${JSON.stringify(k)} this format does not define (names are exact)`);
+    }
+    for (const [k, [required, kt]] of Object.entries(t)) {
+      if (Object.hasOwn(o, k)) shaped(o[k], kt, inner + "." + k);
+      else if (required) throw new Invalid(`${where} has no member ${JSON.stringify(k)}`);
+    }
+    return;
+  }
+  if (Array.isArray(t)) {
+    if (v === null) return;
+    if (!Array.isArray(v)) throw new Invalid(where + " is not an array");
+    v.forEach((x, i) => shaped(x, t[1], `${inner}[${i}]`));
+    return;
+  }
+  const ok = t === "str" ? typeof v === "string"
+    : t === "bool" ? typeof v === "boolean"
+    : t === "int" ? Number.isSafeInteger(v)
+    : typeof v === "string" && validInstant(v);
+  if (!ok) throw new Invalid(`${where} is not a ${t === "instant" ? "time" : t}`);
+}
+
+function b64(s: string, what: string): Uint8Array {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(s)) throw new Invalid(what + " is not base64");
+  return new Uint8Array(Buffer.from(s, "base64"));
+}
+
+export function dualKey(pub: unknown): [Uint8Array, Uint8Array] {
+  shaped(pub, { ed25519: [true, "str"], mldsa_65: [true, "str"] }, "the public key");
+  const k = pub as DualKey;
+  const ed = b64(k.ed25519, "the Ed25519 key"), ml = b64(k.mldsa_65, "the ML-DSA-65 key");
+  if (ed.length !== 32 || ml.length !== 1952) throw new Invalid("a public key half of the wrong length");
+  return [ed, ml];
+}
+
+function pae(payloadType: string, payload: Uint8Array): Uint8Array {
+  const t = new TextEncoder().encode(payloadType);
+  const enc = (s: string) => new TextEncoder().encode(s);
+  return concat([enc(`DSSEv1 ${t.length} `), t, enc(` ${payload.length} `), payload]);
+}
+
+function mldsaWithContext(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array, context: Uint8Array): boolean {
+  try {
+    const key: KeyObject = createPublicKey({ key: Buffer.from(concat([MLDSA65_SPKI_PREFIX, pub])), format: "der", type: "spki" });
+    return cryptoVerify(null, msg, { key, context }, sig);
+  } catch {
+    return false;
+  }
+}
+
+// openDSSE returns the payload of an envelope both halves of pub signed in
+// context, as spec/recall/v1 section 4 says.
+export function openDSSE(env: { payloadType: string; payload: string; signatures: { keyid: string; sig: string }[] },
+  context: string, pub: unknown): Uint8Array {
+  const [ed, ml] = dualKey(pub);
+  if (env.payloadType !== DSSE_PAYLOAD) throw new Invalid("the envelope does not carry an in-toto statement");
+  const ctx = new TextEncoder().encode(context);
+  const kid = Buffer.from(sha256(ctx, Uint8Array.of(0), ed, Uint8Array.of(0), ml)).toString("hex").slice(0, 16);
+  const found = new Map<string, Uint8Array>();
+  for (const s of env.signatures ?? []) {
+    for (const suffix of [":ed25519", ":mldsa65"]) {
+      if (s.keyid !== kid + suffix) continue;
+      if (found.has(suffix)) throw new Invalid(`the envelope carries ${s.keyid} twice`);
+      found.set(suffix, b64(s.sig, "a signature"));
+    }
+  }
+  if (found.size === 0) throw new Invalid("nothing in this envelope was signed by the trusted key");
+  if (found.size !== 2) throw new Invalid("one half of the dual signature is missing; both are required");
+  const payload = b64(env.payload, "the payload");
+  const msg = pae(env.payloadType, payload);
+  if (!new Key(ALG_ED25519, ed).verify(msg, found.get(":ed25519")!)) throw new Invalid("the Ed25519 signature does not verify");
+  if (!mldsaWithContext(ml, msg, found.get(":mldsa65")!, ctx)) throw new Invalid("the ML-DSA-65 signature does not verify");
+  return payload;
+}
+
+export type Certificate = {
+  format: string; at: string; by: string; issuer: string; why: string; node: string; subtree: string[] | null;
+  revoke: { node: string; kind: string; done: boolean; detail?: string }[] | null;
+  undo: { snapshot: string; kind: string; root: string; done: boolean; before?: string }[] | null;
+  actions: { index: number; tool: string; target: string; covered: boolean; why: string }[] | null;
+  note?: string;
+};
+
+// verifyRecall returns a recall certificate once spec/recall/v1 section 7 holds.
+export function verifyRecall(text: string, pub: unknown): Certificate {
+  if (text.length > MAX_CERTIFICATE) throw new Invalid(`a certificate is at most ${MAX_CERTIFICATE} bytes`);
+  const f = strictJSON(text, "the file");
+  shaped(f, FILE, "the file");
+  const file = f as { format: string; envelope: Parameters<typeof openDSSE>[0] };
+  if (file.format !== RECALL) throw new Invalid("the file is not a recall certificate");
+  let payloadText: string;
+  try {
+    payloadText = textDecoder.decode(openDSSE(file.envelope, RECALL, pub));
+  } catch (e) {
+    if (e instanceof Invalid) throw e;
+    throw new Invalid("the statement is not UTF-8");
+  }
+  const st = strictJSON(payloadText, "the statement") as Record<string, unknown>;
+  shaped(st, STATEMENT, "the statement");
+  if (st._type !== IN_TOTO || st.predicateType !== RECALL_PREDICATE) throw new Invalid("the statement is not a recall certificate");
+  const c = st.predicate as Certificate;
+  shaped(c, CERTIFICATE, "the certificate");
+  if (c === null || typeof c !== "object" || c.format !== RECALL) throw new Invalid("the statement is not a recall certificate");
+  const digest = Buffer.from(sha256(new TextEncoder().encode(jcs(c)))).toString("hex");
+  const subj = (st.subject ?? []) as { name: string; digest: { sha256: string } | null }[];
+  if (subj.length !== 1 || subj[0].name !== "recall:" + c.node || subj[0].digest?.sha256 !== digest)
+    throw new Invalid("the statement's subject is not the recall it carries");
+  return c;
+}
+
+export function recallSummary(c: Certificate): string {
+  const undone = (c.undo ?? []).filter((u) => u.done).length;
+  const standing = (c.actions ?? []).filter((a) => !a.covered).length;
+  return `${c.issuer} recalled ${c.node} at ${c.at}, by ${c.by}: ${(c.revoke ?? []).length} grant(s) revoked, ` +
+    `${undone} undo step(s) done, ${standing} action(s) standing`;
+}
 
 const fromHex = (h: string) => new Uint8Array(Buffer.from(h, "hex"));
 
@@ -664,6 +855,10 @@ function trusted(raw: Uint8Array, keys: Map<string, Key>): Statement {
 
 // checkVector throws when the vector does not verify.
 export function checkVector(v: Vector): void {
+  if (v.certificate !== undefined && v.kind === undefined) {
+    verifyRecall(v.certificate, v.public_key);
+    return;
+  }
   if (v.kind === "digest") {
     const a = argsDigest(v.args ?? "");
     if (hex(a) !== v.args_digest || hex(actionDigest(v.target, v.tool, a)) !== v.digest) throw new Invalid("a digest differs");
@@ -693,8 +888,18 @@ export function checkVector(v: Vector): void {
 }
 
 if (import.meta.main) {
+  if (process.argv.length === 5 && process.argv[2] === "recall") {
+    try {
+      const pub = strictJSON(readFileSync(process.argv[4], "utf-8"), "the public key");
+      console.log("verified: " + recallSummary(verifyRecall(readFileSync(process.argv[3], "utf-8"), pub)));
+    } catch (e) {
+      console.log("refused: " + (e instanceof Error ? e.message : String(e)));
+      process.exit(1);
+    }
+    process.exit(0);
+  }
   if (process.argv.length !== 3) {
-    console.error(`usage: ${basename(process.argv[1])} VECTOR.json`);
+    console.error(`usage: ${basename(process.argv[1])} VECTOR.json\n       ${basename(process.argv[1])} recall CERTIFICATE.json PUBLIC-KEY.json`);
     process.exit(2);
   }
   try {

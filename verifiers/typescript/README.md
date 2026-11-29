@@ -7,6 +7,7 @@ in one TypeScript file for Node.js 24.7 or later. It depends on nothing:
 ```bash
 npm install aertun-verify
 npx aertun-verify VECTOR.json        # exit 0 when the vector verifies
+npx aertun-verify recall recall.json responder.pub.json   # a recall certificate
 ```
 
 Or run the file straight from the repository. Node runs it as it is, with
@@ -25,7 +26,10 @@ the Go or the Python implementation:
 - RFC 9162 inclusion proofs;
 - RFC 8785 canonical JSON, refusing members named twice;
 - the action digest and receipts;
-- reconciliation, recomputed in full.
+- reconciliation, recomputed in full;
+- [recall certificates](https://github.com/Aertun/Aertun/blob/main/spec/recall/v1/README.md):
+  both halves of the dual signature in the recall context, the subject's
+  digest, and every member by its exact name.
 
 It decides every one of the protocol's test vectors as the protocol
 requires. Its tests check:

@@ -343,7 +343,10 @@ project back as it was before the agent's first change and each file it
 wrote outside them as it was before, and signs a certificate of what it did.
 The certificate names what a snapshot cannot take back: the payment a
 gateway saw, the push, the request that sent data. `aertun recall verify
-recall.json --public-key responder.pub.json` checks one offline.
+recall.json --public-key responder.pub.json` checks one offline, and so do
+the Python and TypeScript verifiers (`aertun-verify recall recall.json
+responder.pub.json`), against the format's own [specification and
+vectors](spec/recall/v1).
 
 The transparency log answers each registration with an RFC 9942 receipt
 in each of its algorithms, Ed25519 and ML-DSA-65, and both are required.

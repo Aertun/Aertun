@@ -18,12 +18,17 @@ import (
 	"time"
 
 	"github.com/aertun/aertun/internal/aep"
+	"github.com/aertun/aertun/internal/pack"
+	"github.com/aertun/aertun/internal/recall"
 	"github.com/aertun/aertun/spec/aep/v1/vectors"
+	recallvectors "github.com/aertun/aertun/spec/recall/v1/vectors"
 )
 
-// `aertun conform`: the evidence protocol's test vectors (spec/aep/v1),
-// run against this program's verifier or any other. A verifier conforms
-// when it accepts every vector marked valid and refuses every other.
+// `aertun conform`: the evidence protocol's test vectors (spec/aep/v1) and
+// the recall certificate's (spec/recall/v1), run against this program's
+// verifier or any other. A verifier conforms when it accepts every vector
+// marked valid and refuses every other. A recall vector is the one that
+// carries a certificate.
 //
 // Another implementation is run as a command given one vector file per
 // run, with no shell between: it must exit 0 exactly when it accepts.
@@ -35,7 +40,7 @@ const MaxVector = 1 << 20
 
 func cmdConform(args []string) error {
 	fset := flag.NewFlagSet("conform", flag.ContinueOnError)
-	dir := fset.String("vectors", "", "a directory of vectors (default: the version 1 vectors built in)")
+	dir := fset.String("vectors", "", "a directory of vectors (default: the protocol's and the recall certificate's, built in)")
 	verifier := fset.String("verifier", "", "a verifier to run on each vector file, split on spaces, never through a shell")
 	timeout := fset.Duration("timeout", 30*time.Second, "how long one run of the verifier may take")
 	if err := fset.Parse(args); err != nil {
@@ -44,16 +49,31 @@ func cmdConform(args []string) error {
 	if fset.NArg() != 0 {
 		return errors.New(conformUsage)
 	}
-	var files fs.FS = vectors.FS
+	// Each suite's files, named as the report shows them.
+	type suite struct {
+		prefix string
+		files  fs.FS
+	}
+	suites := []suite{{"", vectors.FS}, {"recall/", recallvectors.FS}}
 	if *dir != "" {
-		files = os.DirFS(*dir)
+		suites = []suite{{"", os.DirFS(*dir)}}
 	}
-	names, err := fs.Glob(files, "*.json")
-	if err != nil {
-		return err
+	type vectorFile struct {
+		suite suite
+		name  string
 	}
-	sort.Strings(names)
-	if len(names) == 0 {
+	var all []vectorFile
+	for _, s := range suites {
+		names, err := fs.Glob(s.files, "*.json")
+		if err != nil {
+			return err
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			all = append(all, vectorFile{s, n})
+		}
+	}
+	if len(all) == 0 {
 		return errors.New("no vectors (*.json) to run")
 	}
 	var cmd []string
@@ -63,6 +83,7 @@ func cmdConform(args []string) error {
 	scratch := ""
 	if cmd != nil && *dir == "" {
 		// A command reads files, and the built-in vectors are not files.
+		var err error
 		if scratch, err = os.MkdirTemp("", "aertun-conform-"); err != nil {
 			return err
 		}
@@ -77,37 +98,38 @@ func cmdConform(args []string) error {
 	}
 	var rows []row
 	failed := 0
-	for _, name := range names {
-		body, err := fs.ReadFile(files, name)
+	for _, f := range all {
+		name := f.suite.prefix + f.name
+		body, err := fs.ReadFile(f.suite.files, f.name)
 		if err != nil {
 			return err
 		}
 		if len(body) > MaxVector {
 			return fmt.Errorf("%s is past %d bytes", name, MaxVector)
 		}
-		var v aep.Vector
-		if err := json.Unmarshal(body, &v); err != nil {
+		valid, check, err := readVector(body)
+		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		var accepted bool
 		var detail string
 		if cmd == nil {
-			err := aep.CheckVector(v)
+			err := check()
 			accepted = err == nil
 			if err != nil {
 				detail = err.Error()
 			}
 		} else {
-			path := filepath.Join(*dir, name)
+			path := filepath.Join(*dir, f.name)
 			if scratch != "" {
-				path = filepath.Join(scratch, name)
+				path = filepath.Join(scratch, strings.ReplaceAll(name, "/", "-"))
 				if err := os.WriteFile(path, body, 0o600); err != nil {
 					return err
 				}
 			}
 			accepted, detail = runVerifier(cmd, path, *timeout)
 		}
-		r := row{Name: name, Valid: v.Valid, Accepted: accepted, Pass: accepted == v.Valid, Detail: detail}
+		r := row{Name: name, Valid: valid, Accepted: accepted, Pass: accepted == valid, Detail: detail}
 		if !r.Pass {
 			failed++
 		}
@@ -135,6 +157,36 @@ func cmdConform(args []string) error {
 		return fmt.Errorf("%d vectors were not decided as the protocol requires", failed)
 	}
 	return nil
+}
+
+// readVector reads one vector of either suite: whether it is valid, and
+// how this program's own verifier checks it.
+func readVector(body []byte) (bool, func() error, error) {
+	var probe struct {
+		Certificate *string `json:"certificate"`
+	}
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return false, nil, err
+	}
+	if probe.Certificate != nil {
+		var v struct {
+			Valid       bool           `json:"valid"`
+			PublicKey   pack.KeyPublic `json:"public_key"`
+			Certificate string         `json:"certificate"`
+		}
+		if err := json.Unmarshal(body, &v); err != nil {
+			return false, nil, err
+		}
+		return v.Valid, func() error {
+			_, err := recall.Verify([]byte(v.Certificate), v.PublicKey)
+			return err
+		}, nil
+	}
+	var v aep.Vector
+	if err := json.Unmarshal(body, &v); err != nil {
+		return false, nil, err
+	}
+	return v.Valid, func() error { return aep.CheckVector(v) }, nil
 }
 
 // runVerifier runs another implementation on one vector: exit 0 accepts.

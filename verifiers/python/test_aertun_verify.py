@@ -16,6 +16,7 @@ sys.path.insert(0, HERE)
 import aertun_verify as av  # noqa: E402
 
 VECTORS = os.path.join(HERE, "..", "..", "spec", "aep", "v1", "vectors")
+RECALL_VECTORS = os.path.join(HERE, "..", "..", "spec", "recall", "v1", "vectors")
 
 
 def vector(name):
@@ -129,6 +130,53 @@ class Vectors(unittest.TestCase):
                 with self.assertRaises((av.Invalid, av.CBORError, ValueError, KeyError, TypeError,
                                         UnicodeDecodeError), msg="%s byte %d" % (name, at)):
                     av.check_vector(changed)
+
+
+class RecallCertificates(unittest.TestCase):
+    """spec/recall/v1: each vector accepted or refused as it says, and the
+    valid certificate refused after any change to its signed payload."""
+
+    def load(self, name):
+        with open(os.path.join(RECALL_VECTORS, name)) as f:
+            return json.load(f)
+
+    def test_all(self):
+        names = sorted(n for n in os.listdir(RECALL_VECTORS) if n.endswith(".json"))
+        self.assertGreaterEqual(len(names), 9)
+        for name in names:
+            v = self.load(name)
+            try:
+                av.check_vector(v)
+                accepted = True
+            except (av.Invalid, ValueError, KeyError, TypeError):
+                accepted = False
+            self.assertEqual(accepted, v["valid"], name)
+
+    def test_the_summary(self):
+        v = self.load("01-certificate.json")
+        c = av.verify_recall(v["certificate"], v["public_key"])
+        self.assertIn("agent:watcher", av.recall_summary(c))
+        self.assertIn("3 action(s) standing", av.recall_summary(c))
+
+    def test_any_change_is_refused(self):
+        import base64
+        v = self.load("01-certificate.json")
+        f = json.loads(v["certificate"])
+        payload = bytearray(base64.b64decode(f["envelope"]["payload"]))
+        rng = random.Random(11)
+        for at in sorted(rng.sample(range(len(payload)), 40)):
+            bad = bytearray(payload)
+            bad[at] ^= 1 << rng.randrange(8)
+            f["envelope"]["payload"] = base64.b64encode(bytes(bad)).decode()
+            with self.assertRaises((av.Invalid, ValueError, KeyError, TypeError), msg="byte %d" % at):
+                av.verify_recall(json.dumps(f), v["public_key"])
+
+    def test_shapes_go_refuses_are_refused(self):
+        for value, t in ((3.0, "int"), (True, "int"), ("yes", "bool"), ("2026-02-30T00:00:00Z", "instant"),
+                         ("2026-11-29 10:00:00Z", "instant"), ((1 << 53), "int")):
+            with self.assertRaises(av.Invalid, msg=repr(value)):
+                av._shaped(value, t, "x")
+        av._shaped("2026-11-29T10:00:00.5+05:45", "instant", "x")
 
 
 class Instants(unittest.TestCase):

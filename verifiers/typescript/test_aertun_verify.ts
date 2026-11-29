@@ -16,6 +16,8 @@ import * as av from "./aertun_verify.ts";
 
 const VECTORS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "spec", "aep", "v1", "vectors");
 const vector = (name: string) => JSON.parse(readFileSync(join(VECTORS, name), "utf-8")) as av.Vector;
+const RECALL_VECTORS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "spec", "recall", "v1", "vectors");
+const recallVector = (name: string) => JSON.parse(readFileSync(join(RECALL_VECTORS, name), "utf-8")) as av.Vector;
 const h = (s: string) => new Uint8Array(Buffer.from(s, "hex"));
 
 test("Ed25519 against RFC 8032 section 7.1", () => {
@@ -109,5 +111,45 @@ test("any bit flipped in a valid statement is refused", () => {
       bad[at] ^= 1 << (next() % 8);
       assert.throws(() => av.checkVector({ ...v, statement: Buffer.from(bad).toString("hex") }), undefined, `${f} byte ${at}`);
     }
+  }
+});
+
+test("every recall certificate vector is decided as spec/recall/v1 requires", () => {
+  const names = readdirSync(RECALL_VECTORS).filter((n) => n.endsWith(".json")).sort();
+  assert.ok(names.length >= 9);
+  for (const name of names) {
+    const v = recallVector(name);
+    let accepted = true;
+    try {
+      av.checkVector(v);
+    } catch {
+      accepted = false;
+    }
+    assert.equal(accepted, v.valid, name);
+  }
+  const v = recallVector("01-certificate.json");
+  const summary = av.recallSummary(av.verifyRecall(v.certificate!, v.public_key));
+  assert.match(summary, /agent:watcher/);
+  assert.match(summary, /3 action\(s\) standing/);
+});
+
+test("any bit flipped in a recall certificate's payload is refused", () => {
+  const v = recallVector("01-certificate.json");
+  const f = JSON.parse(v.certificate!);
+  const payload = Buffer.from(f.envelope.payload, "base64");
+  let seed = 11;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31);
+  for (let i = 0; i < 40; i++) {
+    const bad = Buffer.from(payload);
+    bad[next() % bad.length] ^= 1 << (next() % 8);
+    f.envelope.payload = bad.toString("base64");
+    assert.throws(() => av.verifyRecall(JSON.stringify(f), v.public_key));
+  }
+});
+
+test("numbers Go refuses at an integer are refused", () => {
+  const v = recallVector("01-certificate.json");
+  for (const text of ['{"format":"aertun/recall/v1","envelope":3.0}', '{"format":"aertun/recall/v1","envelope":1e2}']) {
+    assert.throws(() => av.verifyRecall(text, v.public_key), /not an integer/);
   }
 });

@@ -372,15 +372,24 @@ type statement struct {
 	Predicate     Certificate `json:"predicate"`
 }
 
+// signed is a statement as it is read back: the predicate kept as the bytes
+// that were signed, since the subject is the digest of exactly those.
+type signed struct {
+	Type          string          `json:"_type"`
+	Subject       []subject       `json:"subject"`
+	PredicateType string          `json:"predicateType"`
+	Predicate     json.RawMessage `json:"predicate"`
+}
+
 type envelopeFile struct {
 	Format   string         `json:"format"`
 	Envelope proof.Envelope `json:"envelope"`
 }
 
-// digest is the SHA-256 of a certificate's canonical form: the subject's
-// digest, which binds the statement to exactly this recall.
-func digest(c Certificate) (string, error) {
-	b, err := jcs.Marshal(c)
+// digest is the SHA-256 of a predicate's RFC 8785 canonical form: the
+// subject's digest, which binds the statement to exactly this recall.
+func digest(predicate []byte) (string, error) {
+	b, err := jcs.Canonicalize(predicate)
 	if err != nil {
 		return "", err
 	}
@@ -391,7 +400,13 @@ func digest(c Certificate) (string, error) {
 // Seal signs c with both halves of k into a certificate file.
 func Seal(c Certificate, k *pack.Key) ([]byte, error) {
 	c.Format = Format
-	d, err := digest(c)
+	// An empty list is written [], never null: one spelling for each value.
+	c.Subtree, c.Revoke, c.Undo, c.Actions = orEmpty(c.Subtree), orEmpty(c.Revoke), orEmpty(c.Undo), orEmpty(c.Actions)
+	predicate, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	d, err := digest(predicate)
 	if err != nil {
 		return nil, err
 	}
@@ -412,15 +427,24 @@ func Seal(c Certificate, k *pack.Key) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// Verify checks a certificate file against a trusted key: both signatures,
-// the statement's kind, and that its subject is the digest of the recall
-// it carries.
+func orEmpty[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+// Verify checks a certificate file against a trusted key, as
+// spec/recall/v1 says a verifier must: both signatures in the recall
+// context, the statement's kind, its one subject the digest of the
+// predicate as signed, and every member of every object one the format
+// defines, by its exact name.
 func Verify(b []byte, pub pack.KeyPublic) (*Certificate, error) {
 	if len(b) > MaxCertificate {
 		return nil, fmt.Errorf("a certificate is at most %d bytes", MaxCertificate)
 	}
 	var f envelopeFile
-	if err := json.Unmarshal(b, &f); err != nil {
+	if err := jcs.DecodeStrict(b, &f); err != nil {
 		return nil, fmt.Errorf("not a recall certificate: %w", err)
 	}
 	if f.Format != Format {
@@ -430,19 +454,27 @@ func Verify(b []byte, pub pack.KeyPublic) (*Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	var st statement
-	if err := json.Unmarshal(payload, &st); err != nil {
-		return nil, err
+	var st signed
+	if err := jcs.DecodeStrict(payload, &st); err != nil {
+		return nil, fmt.Errorf("the statement: %w", err)
 	}
-	if st.Type != proof.StatementType || st.PredicateType != PredicateType || st.Predicate.Format != Format {
+	if st.Type != proof.StatementType || st.PredicateType != PredicateType {
+		return nil, errors.New("the statement is not a recall certificate")
+	}
+	var c Certificate
+	if err := jcs.DecodeStrict(st.Predicate, &c); err != nil {
+		return nil, fmt.Errorf("the certificate: %w", err)
+	}
+	if c.Format != Format {
 		return nil, errors.New("the statement is not a recall certificate")
 	}
 	d, err := digest(st.Predicate)
 	if err != nil {
 		return nil, err
 	}
-	if len(st.Subject) != 1 || st.Subject[0].Name != "recall:"+st.Predicate.Node || st.Subject[0].Digest["sha256"] != d {
+	if len(st.Subject) != 1 || st.Subject[0].Name != "recall:"+c.Node || len(st.Subject[0].Digest) != 1 ||
+		st.Subject[0].Digest["sha256"] != d {
 		return nil, errors.New("the statement's subject is not the recall it carries")
 	}
-	return &st.Predicate, nil
+	return &c, nil
 }

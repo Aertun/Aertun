@@ -195,7 +195,13 @@ Unreleased
   took no snapshot before are standing exposure, named, not passed over.
   A call a recall has put back is not put back again by a later one, so a
   second recall reverts none of the work done since.  `aertun recall
-  verify FILE --public-key F` checks a certificate offline.  The guard now
+  verify FILE --public-key F` checks a certificate offline, and so do the
+  Python and TypeScript verifiers (`aertun-verify recall CERT KEY`).  The
+  format is written down in spec/recall/v1 with nine test vectors, which
+  `aertun conform` now runs beside the protocol's: each verifier refuses
+  a member it does not define or spells otherwise, a member named twice
+  and an integer past 2^53-1, so the three read any certificate alike.
+  The guard now
   rates rm, mv, cp, ln, chmod, touch, mkdir and their like as local when
   every path they name is inside the project; they were "not recognised"
   before, though each path was already checked.

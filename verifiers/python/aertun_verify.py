@@ -11,6 +11,8 @@ the protocol's action digest, receipts and reconciliation, written from the
 specification in spec/aep/v1.
 
     aertun_verify.py VECTOR.json     exit 0 if the vector verifies, 1 if not
+    aertun_verify.py recall CERTIFICATE.json PUBLIC-KEY.json
+                                     a recall certificate (spec/recall/v1)
 
 so `aertun conform --verifier "python3 aertun_verify.py"` runs the protocol's
 test vectors against it. Import it to verify statements in a program.
@@ -829,6 +831,9 @@ def _trusted(raw, keys):
 
 def check_vector(v):
     """Raises Invalid (or ValueError) when the vector does not verify."""
+    if "certificate" in v and "kind" not in v:  # spec/recall/v1
+        verify_recall(v["certificate"], v["public_key"])
+        return
     if v["kind"] == "digest":
         a = args_digest(v["args"])
         if a.hex() != v["args_digest"] or action_digest(v["target"], v["tool"], a).hex() != v["digest"]:
@@ -860,11 +865,193 @@ def check_vector(v):
     raise Invalid("a content type this profile does not define")
 
 
+# -- recall certificates (spec/recall/v1) ---------------------------------------
+
+RECALL = "aertun/recall/v1"
+RECALL_PREDICATE = "https://aertun.github.io/recall/v1"
+IN_TOTO = "https://in-toto.io/Statement/v1"
+DSSE_PAYLOAD = "application/vnd.in-toto+json"
+MAX_CERTIFICATE = 16 << 20
+_INSTANT_ANY = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d{1,9})?(Z|[+-](\d\d):(\d\d))$")
+
+# Each object's members: name -> (required, type). A type is "str", "bool",
+# "int", "instant", ("list", type) or another object's members.
+_REVOCATION = {"node": (1, "str"), "kind": (1, "str"), "done": (1, "bool"), "detail": (0, "str")}
+_UNDO = {"snapshot": (1, "str"), "digest": (1, "str"), "kind": (1, "str"), "root": (1, "str"),
+         "at": (1, "instant"), "paths": (0, ("list", "str")), "why": (1, "str"), "done": (1, "bool"),
+         "before": (0, "str"), "restored": (1, "int"), "removed": (1, "int"), "problems": (0, ("list", "str"))}
+_ITEM = {"index": (1, "int"), "at": (1, "instant"), "issuer": (1, "str"), "vantage": (1, "str"),
+         "tool": (1, "str"), "target": (1, "str"), "outcome": (0, "str"), "covered": (1, "bool"), "why": (1, "str")}
+_CERTIFICATE = {"format": (1, "str"), "at": (1, "instant"), "by": (1, "str"), "issuer": (1, "str"),
+                "why": (1, "str"), "node": (1, "str"), "subtree": (1, ("list", "str")),
+                "revoke": (1, ("list", _REVOCATION)), "undo": (1, ("list", _UNDO)),
+                "actions": (1, ("list", _ITEM)), "note": (0, "str")}
+_SIGNATURE = {"keyid": (1, "str"), "sig": (1, "str")}
+_ENVELOPE = {"payloadType": (1, "str"), "payload": (1, "str"), "signatures": (1, ("list", _SIGNATURE))}
+_FILE = {"format": (1, "str"), "envelope": (1, _ENVELOPE)}
+_SUBJECT = {"name": (1, "str"), "digest": (1, {"sha256": (1, "str")})}
+_STATEMENT = {"_type": (1, "str"), "subject": (1, ("list", _SUBJECT)), "predicateType": (1, "str"),
+              "predicate": (1, None)}  # None: checked by the caller, as signed
+
+
+def _strict_json(text, what):
+    """One JSON text, refused as a Go or TypeScript verifier refuses it."""
+    try:
+        v = json.loads(text, object_pairs_hook=_no_duplicates,
+                       parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+        _jcs(v).encode("utf-8")  # a lone surrogate cannot be encoded
+    except (ValueError, UnicodeEncodeError) as e:
+        raise Invalid("%s is not JSON this format reads: %s" % (what, e))
+    return v
+
+
+def _shaped(v, t, where):
+    inner = where[4:] if where.startswith("the ") else where  # "the file" holds "file.envelope"
+    if t is None:
+        return
+    if isinstance(t, dict):
+        if v is None:
+            return  # null is an absent object, as Go reads it
+        if not isinstance(v, dict):
+            raise Invalid(where + " is not an object")
+        for k in v:
+            if k not in t:
+                raise Invalid("%s has a member %r this format does not define (names are exact)" % (where, k))
+        for k, (required, kt) in t.items():
+            if k in v:
+                _shaped(v[k], kt, inner + "." + k)
+            elif required:
+                raise Invalid("%s has no member %r" % (where, k))
+        return
+    if isinstance(t, tuple):
+        if v is None:
+            return
+        if not isinstance(v, list):
+            raise Invalid(where + " is not an array")
+        for i, x in enumerate(v):
+            _shaped(x, t[1], "%s[%d]" % (inner, i))
+        return
+    ok = {"str": lambda: isinstance(v, str),
+          "bool": lambda: isinstance(v, bool),
+          "int": lambda: isinstance(v, int) and not isinstance(v, bool) and abs(v) <= (1 << 53) - 1,
+          "instant": lambda: isinstance(v, str) and _valid_instant(v)}[t]()
+    if not ok:
+        raise Invalid("%s is not a %s" % (where, "time" if t == "instant" else t))
+
+
+def _valid_instant(s):
+    import calendar
+    mt = _INSTANT_ANY.match(s)
+    if not mt:
+        return False
+    y, mo, d, h, mi, se = (int(x) for x in mt.groups()[:6])
+    if not (1 <= mo <= 12 and 1 <= d <= calendar.monthrange(y, mo)[1] and h < 24 and mi < 60 and se < 60):
+        return False
+    return mt.group(9) is None or (int(mt.group(9)) < 24 and int(mt.group(10)) < 60)
+
+
+def _b64(s, what):
+    import base64
+    import binascii
+    try:
+        return base64.b64decode(s, validate=True)
+    except (binascii.Error, ValueError):
+        raise Invalid(what + " is not base64")
+
+
+def dual_key(pub):
+    """A published dual public key: {"ed25519": b64, "mldsa_65": b64}."""
+    _shaped(pub, {"ed25519": (1, "str"), "mldsa_65": (1, "str")}, "the public key")
+    ed, ml = _b64(pub["ed25519"], "the Ed25519 key"), _b64(pub["mldsa_65"], "the ML-DSA-65 key")
+    if len(ed) != 32 or len(ml) != 1952:
+        raise Invalid("a public key half of the wrong length")
+    return ed, ml
+
+
+def _pae(payload_type, payload):
+    t = payload_type.encode("utf-8")
+    return b"DSSEv1 %d %s %d %s" % (len(t), t, len(payload), payload)
+
+
+def open_dsse(env, context, pub):
+    """The payload of a DSSE envelope both halves of pub signed in context."""
+    ed, ml = dual_key(pub)
+    if env["payloadType"] != DSSE_PAYLOAD:
+        raise Invalid("the envelope does not carry an in-toto statement")
+    kid = hashlib.sha256(context + b"\0" + ed + b"\0" + ml).hexdigest()[:16]
+    found = {}
+    for sig in env["signatures"]:
+        for suffix in (":ed25519", ":mldsa65"):
+            if sig["keyid"] == kid + suffix:
+                if suffix in found:
+                    raise Invalid("the envelope carries %s twice" % sig["keyid"])
+                found[suffix] = _b64(sig["sig"], "a signature")
+    if not found:
+        raise Invalid("nothing in this envelope was signed by the trusted key")
+    if len(found) != 2:
+        raise Invalid("one half of the dual signature is missing; both are required")
+    payload = _b64(env["payload"], "the payload")
+    msg = _pae(env["payloadType"], payload)
+    if not ed25519_verify(ed, msg, found[":ed25519"]):
+        raise Invalid("the Ed25519 signature does not verify")
+    if not mldsa65_verify(ml, msg, found[":mldsa65"], ctx=context):
+        raise Invalid("the ML-DSA-65 signature does not verify")
+    return payload
+
+
+def verify_recall(text, pub):
+    """A recall certificate's predicate, once spec/recall/v1 §7 holds."""
+    if len(text) > MAX_CERTIFICATE:
+        raise Invalid("a certificate is at most %d bytes" % MAX_CERTIFICATE)
+    f = _strict_json(text, "the file")
+    _shaped(f, _FILE, "the file")
+    if f["format"] != RECALL:
+        raise Invalid("the file is not a recall certificate")
+    payload = open_dsse(f["envelope"], RECALL.encode(), pub)
+    try:
+        payload_text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Invalid("the statement is not UTF-8")
+    st = _strict_json(payload_text, "the statement")
+    _shaped(st, _STATEMENT, "the statement")
+    if st["_type"] != IN_TOTO or st["predicateType"] != RECALL_PREDICATE:
+        raise Invalid("the statement is not a recall certificate")
+    c = st["predicate"]
+    _shaped(c, _CERTIFICATE, "the certificate")
+    if not isinstance(c, dict) or c["format"] != RECALL:
+        raise Invalid("the statement is not a recall certificate")
+    digest = hashlib.sha256(_jcs(c).encode("utf-8")).hexdigest()
+    subj = st["subject"] or []
+    if len(subj) != 1 or subj[0]["name"] != "recall:" + c["node"] or subj[0]["digest"] is None or \
+            subj[0]["digest"]["sha256"] != digest:
+        raise Invalid("the statement's subject is not the recall it carries")
+    return c
+
+
+def recall_summary(c):
+    undone = sum(1 for u in c["undo"] or [] if u["done"])
+    standing = sum(1 for a in c["actions"] or [] if not a["covered"])
+    return "%s recalled %s at %s, by %s: %d grant(s) revoked, %d undo step(s) done, %d action(s) standing" % (
+        c["issuer"], c["node"], c["at"], c["by"], len(c["revoke"] or []), undone, standing)
+
+
 def main(argv=None):
     # None when installed: the aertun-verify command calls main() bare.
     argv = sys.argv if argv is None else argv
+    if len(argv) == 4 and argv[1] == "recall":
+        try:
+            with open(argv[3], "rb") as f:
+                pub = _strict_json(f.read().decode("utf-8"), "the public key")
+            with open(argv[2], "rb") as f:
+                c = verify_recall(f.read().decode("utf-8"), pub)
+        except (Invalid, ValueError, KeyError, TypeError, UnicodeDecodeError) as e:
+            print("refused: %s" % e)
+            return 1
+        print("verified: " + recall_summary(c))
+        return 0
     if len(argv) != 2:
-        print("usage: %s VECTOR.json" % os.path.basename(argv[0]), file=sys.stderr)
+        print("usage: %s VECTOR.json\n       %s recall CERTIFICATE.json PUBLIC-KEY.json" % (
+            os.path.basename(argv[0]), os.path.basename(argv[0])), file=sys.stderr)
         return 2
     with open(argv[1], "rb") as f:
         vector = json.load(f)

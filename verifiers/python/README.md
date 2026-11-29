@@ -6,6 +6,7 @@ in one file of Python's standard library. It depends on nothing.
 ```bash
 pip install aertun-verify
 aertun-verify VECTOR.json        # exit 0 when the vector verifies
+aertun-verify recall recall.json responder.pub.json   # a recall certificate
 ```
 
 Or use the file straight from the repository, with nothing installed:
@@ -25,7 +26,10 @@ It shares no code with the Go implementation. It has its own:
 - RFC 8785 canonical JSON.
 
 On top of those it checks the protocol's action digest and receipts, and
-recomputes reconciliations, written from the specification.
+recomputes reconciliations, written from the specification. It also checks
+[recall certificates](https://github.com/Aertun/Aertun/blob/main/spec/recall/v1/README.md):
+both halves of the dual signature in the recall context, the subject's
+digest, and every member of the certificate by its exact name.
 
 It decides every one of the protocol's test vectors as the protocol
 requires. Its tests check the following, among other cases:
