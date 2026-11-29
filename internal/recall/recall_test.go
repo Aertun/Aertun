@@ -231,3 +231,21 @@ func TestMCPCallsAreUndoneByTheirInverse(t *testing.T) {
 		t.Fatalf("settled: %v %+v", done, p.Actions)
 	}
 }
+
+// The horizon is the earliest snapshot's deadline; an MCP undo has none
+// here; a step whose record the log does not hold is broken.
+func TestTheHorizonIsTheFirstUndoToClose(t *testing.T) {
+	n, _ := forest().Resolve("watcher")
+	p := Make(n, Held{Snaps: snaps})
+	p.Undo = append(p.Undo, Undo{Snapshot: "j9", Kind: "inverse", Root: "https://files.test/"})
+	h := HorizonOf(p, snaps, 7*24*time.Hour)
+	if h.First == nil || !h.First.Equal(t0.Add(time.Minute).Add(7*24*time.Hour)) {
+		t.Fatalf("first close: %v", h.First)
+	}
+	if h.Windows[len(h.Windows)-1].Closes != nil || len(h.Broken) != 1 || h.Broken[0] != "j9" {
+		t.Fatalf("%+v", h)
+	}
+	if h.Standing != 3 || h.Covered != 3 {
+		t.Fatalf("standing %d covered %d", h.Standing, h.Covered)
+	}
+}

@@ -667,7 +667,7 @@ func (p *mcpProxy) call(server io.Writer, line []byte, f map[string]json.RawMess
 	if why := p.rec.refusal(p.agent, ""); why != "" {
 		d = toolpolicy.Decision{Effect: toolpolicy.Deny, Rule: killSwitchRule, Reason: why}
 	} else {
-		d = p.policy.Decide(toolpolicy.Call{Tool: tool, Agent: p.agent, Args: args}, p.session)
+		d = p.policy.Decide(toolpolicy.Call{Tool: tool, Agent: p.agent, Args: args, Posture: p.posture(tool)}, p.session)
 	}
 	out, sent := line, digest
 	if d.Effect == toolpolicy.Redact {
@@ -743,7 +743,7 @@ func (p *mcpProxy) call(server io.Writer, line []byte, f map[string]json.RawMess
 		p.reply(rawID, rpcInternal, "aertun: the server can no longer be reached", nil)
 		return err
 	}
-	p.policy.Commit(toolpolicy.Call{Tool: tool, Agent: p.agent, Args: args}, d, p.session)
+	p.policy.Commit(toolpolicy.Call{Tool: tool, Agent: p.agent, Args: args, Posture: p.posture(tool)}, d, p.session)
 	if d.Effect == toolpolicy.Redact {
 		p.tally(&p.count.redacted)
 	} else {

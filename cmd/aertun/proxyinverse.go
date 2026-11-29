@@ -74,6 +74,18 @@ func (v *proxyInverses) own(key string) bool {
 	return v != nil && strings.HasPrefix(key, `"`+v.prefix)
 }
 
+// posture is how completely a call to the tool can be undone, as the spec
+// declares it: unknown when nothing does, so a policy can hold what no
+// spec vouches for.
+func (p *mcpProxy) posture(tool string) string {
+	if p.inverses != nil {
+		if t, ok := p.inverses.spec.Tools[tool]; ok {
+			return string(t.Posture)
+		}
+	}
+	return string(inverse.Unknown)
+}
+
 // captureBefore makes the captures for a call to a tool the spec names, and
 // keeps what they read for when the call answers.
 func (p *mcpProxy) captureBefore(server io.Writer, key, tool string, args map[string]any, r aep.Receipt) {

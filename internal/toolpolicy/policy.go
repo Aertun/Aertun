@@ -45,6 +45,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -96,6 +97,7 @@ type Rule struct {
 	Obligations map[string]string
 
 	tools, agents []string
+	postures      []string  // the postures it is for (inverse specs); none: every call
 	when          condition // nil matches every call
 	budget        *budget
 	redact        []string
@@ -105,7 +107,7 @@ type Rule struct {
 
 type budget struct {
 	key   string
-	field []string
+	field []string // nil when it counts calls: each counts one
 	limit float64
 }
 
@@ -114,7 +116,13 @@ type Call struct {
 	Tool  string
 	Agent string
 	Args  map[string]any // as DecodeArgs reads them
+	// Posture is how completely the call can be undone, as the server's
+	// inverse spec declares it: unknown when nothing declares it.
+	Posture string
 }
+
+// Postures are those an inverse spec declares (internal/inverse).
+var Postures = []string{"unknown", "irreversible", "compensable", "reversible", "idempotent"}
 
 // Decision is what the policy decided for a call, and why.
 type Decision struct {
@@ -223,6 +231,7 @@ func parseRule(b json.RawMessage, i int) (Rule, error) {
 		RequireRoles json.RawMessage   `json:"require_roles"`
 		When         json.RawMessage   `json:"when"`
 		Budget       json.RawMessage   `json:"budget"`
+		Postures     json.RawMessage   `json:"postures"`
 		Redact       json.RawMessage   `json:"redact_fields"`
 		ThreatFloor  json.RawMessage   `json:"min_threat_score"`
 		Reason       string            `json:"reason"`
@@ -262,6 +271,16 @@ func parseRule(b json.RawMessage, i int) (Rule, error) {
 	}
 	if r.agents, err = globs(raw.Agents); err != nil {
 		return fail("agents: %v", err)
+	}
+	if len(raw.Postures) > 0 {
+		if r.postures, err = strings1(raw.Postures); err != nil {
+			return fail("postures: %v", err)
+		}
+		for _, p := range r.postures {
+			if !slices.Contains(Postures, p) {
+				return fail("postures: %q is not one of %s", p, strings.Join(Postures, ", "))
+			}
+		}
 	}
 	if len(raw.When) > 0 {
 		if r.when, err = parseCondition(raw.When, 0); err != nil {
@@ -317,10 +336,11 @@ func parseBudget(b json.RawMessage) (*budget, error) {
 	var raw struct {
 		Key   string          `json:"key"`
 		Field string          `json:"field"`
+		Count bool            `json:"count"`
 		Limit json.RawMessage `json:"limit"`
 	}
 	if t := bytes.TrimSpace(b); len(t) == 0 || t[0] != '{' {
-		return nil, errors.New("a budget is an object with key, field and limit")
+		return nil, errors.New("a budget is an object with key, field (or count) and limit")
 	}
 	if err := strict(b, &raw); err != nil {
 		return nil, err
@@ -328,9 +348,15 @@ func parseBudget(b json.RawMessage) (*budget, error) {
 	if err := text("its key", raw.Key, maxName); err != nil {
 		return nil, err
 	}
-	field, err := fieldPath(raw.Field)
-	if err != nil {
-		return nil, err
+	var field []string
+	switch {
+	case raw.Count && raw.Field != "":
+		return nil, errors.New("a budget sums a field or counts calls (count), not both")
+	case !raw.Count:
+		var err error
+		if field, err = fieldPath(raw.Field); err != nil {
+			return nil, err
+		}
 	}
 	limit, err := literalNumber(raw.Limit)
 	if err != nil || limit < 0 || math.IsInf(limit, 0) {
@@ -363,6 +389,15 @@ func (r *Rule) matches(c Call, s *Session, scan Scan) bool {
 	if !anyGlob(r.tools, c.Tool) || !anyGlob(r.agents, c.Agent) {
 		return false
 	}
+	if len(r.postures) > 0 {
+		posture := c.Posture
+		if posture == "" {
+			posture = "unknown"
+		}
+		if !slices.Contains(r.postures, posture) {
+			return false
+		}
+	}
 	if r.hasFloor && scan.Score < r.threatFloor {
 		return false
 	}
@@ -382,6 +417,9 @@ func (r *Rule) matches(c Call, s *Session, scan Scan) bool {
 // absent, and not a call the budget can count (false) when the field is
 // not a finite number, zero or more.
 func (b *budget) amount(args map[string]any) (float64, bool) {
+	if b.field == nil {
+		return 1, true
+	}
 	v, found := resolve(b.field, args)
 	if !found {
 		return 0, true

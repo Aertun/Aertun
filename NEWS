@@ -228,6 +228,17 @@ Unreleased
   tried is never tried twice.  The certificate's undo steps gain the kind
   `inverse` (spec/recall/v1).
 
+* An irreversibility budget.  A policy rule can name the postures it is
+  for (`"postures": ["irreversible", "unknown"]`), the proxy passing each
+  call's posture as the server's inverse spec declares it, or unknown
+  when nothing does.  A budget can count calls (`"count": true`) instead
+  of summing a field.  Together: a session's first three one-way calls
+  go ahead, and each after them is held for a person.  `aertun horizon
+  NODE` says how long what was done under a grant stays recoverable:
+  each undo's window (a snapshot is kept seven days, and its undo goes
+  with it; an MCP undo has no deadline here), the first to close, what
+  already stands, and any step whose record the audit log does not hold.
+
 * `aertun drill TOOL` proves an MCP tool's declared undo on a canary.
   The server is started from --server with no shell.  The drill reads
   the state, makes the call with --args, reads again, runs the undo, and

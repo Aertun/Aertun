@@ -14,6 +14,7 @@ import (
 
 	"github.com/aertun/aertun/internal/aep"
 	"github.com/aertun/aertun/internal/gittest"
+	"github.com/aertun/aertun/internal/guard"
 	"github.com/aertun/aertun/internal/pack"
 	"github.com/aertun/aertun/internal/recall"
 	"github.com/aertun/aertun/internal/receiptlog"
@@ -263,5 +264,29 @@ func TestRecallPutsBackARepositorysPointers(t *testing.T) {
 	}
 	if c.Standing() != 0 || len(c.Actions) != 2 {
 		t.Fatalf("the certificate: %+v", c.Actions)
+	}
+}
+
+// The horizon of the demonstration session: two snapshots, each kept for
+// the guard's retention, the first to close the horizon, and the payment
+// standing.
+func TestTheHorizonOfASession(t *testing.T) {
+	root, key, _ := hookSite(t)
+	proj := guardProject(t)
+	agentSession(t, root, proj, key)
+	asAdmin(t, root)
+	buf := jsonOut(t)
+	if err := cmdHorizon(root, []string{"watcher"}); err != nil {
+		t.Fatal(err)
+	}
+	var h recall.Horizon
+	if err := json.Unmarshal(buf.Bytes(), &h); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Windows) != 2 || h.First == nil || h.Standing != 1 || len(h.Broken) != 0 {
+		t.Fatalf("%+v", h)
+	}
+	if left := time.Until(*h.First); left < guard.Retention-time.Minute || left > guard.Retention {
+		t.Fatalf("the horizon is %s away", left)
 	}
 }

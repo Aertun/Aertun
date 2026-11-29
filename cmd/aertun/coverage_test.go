@@ -256,6 +256,13 @@ var coverage = map[string]surfaces{
 			"authority and roll back their work; a recall is decided about " +
 			"agents, never by one",
 	},
+	// How long a grant's effects stay recoverable.
+	"horizon": {
+		Why: "it reads what lineage and recall read, at the terminal of the " +
+			"responder deciding whether to recall now",
+		NoMCP: "it maps what an agent did and how long it can be undone; an " +
+			"agent reading it would learn which of its actions will stand",
+	},
 	// An undo proved on a canary, signed.
 	"drill": {
 		Why: "it is run at the terminal against a canary server, by whoever " +

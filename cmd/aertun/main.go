@@ -100,6 +100,7 @@ Proving AI security work: checked against evidence the AI did not write, then si
   aertun recall verify FILE --public-key F   a recall certificate checked offline
   aertun drill TOOL --inverses F --server "COMMAND" --args JSON --key F --issuer URI --out F [--window 720h]   an MCP tool's declared undo proved on a canary: the state read, the call made, the undo run, the state compared, and a signed attestation a recall consults
   aertun drill verify FILE --public-key F   a drill attestation checked offline
+  aertun horizon NODE   how long what was done under a grant stays recoverable: each undo's window, the first to close, and what already stands
   aertun hook claude-code --agent NAME --key F --issuer URI [--mcp SERVER=URL]   a Claude Code hook: the kill switch refuses a disabled agent's tool calls, a snapshot is taken before each call that may change the tree and a person asked only before a one-way door, and every call gets a signed receipt
   aertun hook install --agent NAME --key F --issuer URI [--scope user|project] [--remove]   the hook added to Claude Code's settings for its three events
   aertun hook log [-n 20] | undo [SNAPSHOT] [--dry-run] | explain "COMMAND" | rules   what the agent did and what can be put back; a call put back as it was before; a command classified without running it; every one-way door known
@@ -389,6 +390,8 @@ func main() {
 		err = cmdRecall(root, cmdArgs)
 	case "drill":
 		err = cmdDrill(root, cmdArgs)
+	case "horizon":
+		err = cmdHorizon(root, cmdArgs)
 	case "hook":
 		err = cmdHook(root, cmdArgs)
 	case "backup":

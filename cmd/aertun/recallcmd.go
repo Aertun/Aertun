@@ -107,28 +107,10 @@ func cmdRecall(root string, args []string) error {
 			return fmt.Errorf("the certificate's directory %s is not there", filepath.Dir(*outAt))
 		}
 	}
-	recs, err := lineageRecords(root)
+	n, held, plan, st, attempted, err := recallPlan(root, pos[0])
 	if err != nil {
 		return err
 	}
-	n, err := lineage.Build(recs).Resolve(pos[0])
-	if err != nil {
-		return err
-	}
-	st, err := guardStore(root)
-	if err != nil {
-		return err
-	}
-	snaps, err := recallSnaps(root, st, n)
-	if err != nil {
-		return err
-	}
-	invs, attempted, err := recallJournal(root)
-	if err != nil {
-		return err
-	}
-	held := recall.Held{Snaps: snaps, Inverses: invs}
-	plan := recall.Make(n, held)
 	if !*execute {
 		return recallReport(plan, nil)
 	}
@@ -213,6 +195,37 @@ func writeNew(path string, b []byte) error {
 		return err
 	}
 	return f.Close()
+}
+
+// recallPlan plans the recall of the node named: the node, what the
+// deployment holds that can put back what was done under it, the plan,
+// the snapshot store, and which journal entries' undo was ever tried.
+func recallPlan(root, name string) (*lineage.Node, recall.Held, recall.Plan, *guard.Store, map[string]bool, error) {
+	fail := func(err error) (*lineage.Node, recall.Held, recall.Plan, *guard.Store, map[string]bool, error) {
+		return nil, recall.Held{}, recall.Plan{}, nil, nil, err
+	}
+	recs, err := lineageRecords(root)
+	if err != nil {
+		return fail(err)
+	}
+	n, err := lineage.Build(recs).Resolve(name)
+	if err != nil {
+		return fail(err)
+	}
+	st, err := guardStore(root)
+	if err != nil {
+		return fail(err)
+	}
+	snaps, err := recallSnaps(root, st, n)
+	if err != nil {
+		return fail(err)
+	}
+	invs, attempted, err := recallJournal(root)
+	if err != nil {
+		return fail(err)
+	}
+	held := recall.Held{Snaps: snaps, Inverses: invs}
+	return n, held, recall.Make(n, held), st, attempted, nil
 }
 
 // recallSnaps reads the snapshots of the guarded calls under n, each with

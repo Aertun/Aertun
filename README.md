@@ -605,7 +605,10 @@ puts back a write, an edit and a move; a directory it made stays, since
 that server has no tool to remove one, and the certificate says so.
 `aertun drill write_file --server "…" --args '{…}'` proves an undo on a
 canary first and signs the result; a recall runs no undo whose last drill
-failed.
+failed. A policy rule can hold calls by their declared posture: three
+one-way calls a session, say, then a person decides (`"postures"`, with a
+budget that counts). `aertun horizon NODE` says how long a recall can still
+put everything back.
 
 **Another vendor's AI verdicts** arrive as a file: JSON lines or CSV with the
 columns `alert`, `verdict`, `at` and optionally `confidence`, `disposition`,

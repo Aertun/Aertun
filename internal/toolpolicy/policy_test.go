@@ -472,3 +472,44 @@ func TestTheThreatScanReadsUnicodeAsPythonDoes(t *testing.T) {
 		}
 	}
 }
+
+// An irreversibility budget: calls the server's inverse spec declares
+// irreversible, or that nothing declares, go ahead three to a session,
+// then each is held for a person. Calls that can be undone are not
+// counted.
+func TestAnIrreversibilityBudget(t *testing.T) {
+	p, err := Parse([]byte(`{"name":"irreversibility","default_effect":"allow","rules":[
+	  {"id":"one-way-budget","effect":"allow","postures":["irreversible","unknown"],
+	   "budget":{"key":"one-way","count":true,"limit":3}},
+	  {"id":"one-way-held","effect":"require_approval","postures":["irreversible","unknown"],
+	   "reason":"three one-way calls this session already: a person decides the next"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewSession()
+	call := func(posture string) Decision {
+		c := Call{Tool: "t", Agent: "a", Args: map[string]any{}, Posture: posture}
+		d := p.Decide(c, s)
+		p.Commit(c, d, s)
+		return d
+	}
+	for i, posture := range []string{"irreversible", "reversible", "", "compensable", "irreversible"} {
+		if d := call(posture); d.Effect != Allow {
+			t.Fatalf("call %d (%q): %+v", i, posture, d)
+		}
+	}
+	if d := call("unknown"); d.Effect != RequireApproval || d.Rule != "one-way-held" {
+		t.Fatalf("the fourth one-way call: %+v", d)
+	}
+	if d := call("reversible"); d.Effect != Allow || d.Rule != DefaultRule {
+		t.Fatalf("an undoable call after the budget: %+v", d)
+	}
+	for doc, want := range map[string]string{
+		`{"rules":[{"id":"x","effect":"allow","postures":["sometimes"]}]}`:                                     "not one of",
+		`{"rules":[{"id":"x","effect":"allow","budget":{"key":"k","count":true,"field":"amount","limit":1}}]}`: "not both",
+	} {
+		if _, err := Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", doc, err)
+		}
+	}
+}

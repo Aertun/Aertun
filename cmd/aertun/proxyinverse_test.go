@@ -265,3 +265,19 @@ func TestADrillIsSignedAndARecallConsultsIt(t *testing.T) {
 		t.Fatalf("after a failed drill: %+v", plan)
 	}
 }
+
+// The policy sees each call's posture as the spec declares it, and a tool
+// nothing declares as unknown, so an irreversibility budget can hold it.
+func TestThePolicySeesTheDeclaredPosture(t *testing.T) {
+	rg := inverseRig(t)
+	if got := rg.p.posture("files.write"); got != "reversible" {
+		t.Fatalf("files.write: %s", got)
+	}
+	if got := rg.p.posture("mail.send"); got != "unknown" {
+		t.Fatalf("an undeclared tool: %s", got)
+	}
+	plain := newProxyRig(t)
+	if got := plain.p.posture("files.write"); got != "unknown" {
+		t.Fatalf("with no spec: %s", got)
+	}
+}
