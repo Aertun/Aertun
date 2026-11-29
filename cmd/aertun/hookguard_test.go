@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/aertun/aertun/internal/audit"
-	"github.com/aertun/aertun/internal/out"
 )
 
 // guardEvent is a PreToolUse event as Claude Code sends it.
@@ -389,10 +388,7 @@ func TestHookInstallEditsOnlyItsOwnEntries(t *testing.T) {
 
 func TestHookExplain(t *testing.T) {
 	proj := guardProject(t)
-	var buf bytes.Buffer
-	old := w
-	w = &out.Writer{Mode: out.JSON, Out: &buf, Err: os.Stderr}
-	defer func() { w = old }()
+	buf := jsonOut(t)
 	if err := cmdHook("", []string{"explain", "git push --force", "--cwd", proj}); err != nil {
 		t.Fatal(err)
 	}

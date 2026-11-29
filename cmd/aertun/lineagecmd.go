@@ -11,6 +11,7 @@ package main
 // authority to.
 
 import (
+	"encoding/hex"
 	"errors"
 	"flag"
 	"path/filepath"
@@ -97,6 +98,8 @@ func cmdLineage(root string, args []string) error {
 		switch {
 		case g.Undone:
 			undo = yellow + "undone" + reset
+		case g.Recalled != nil:
+			undo = yellow + "put back by the recall at " + g.Recalled.UTC().Format(time.RFC3339) + reset
 		case g.Kind != "none" && g.Snapshot != "":
 			undo = dim + "aertun hook undo " + g.Snapshot + reset
 		}
@@ -151,9 +154,19 @@ func lineageRecords(root string) (lineage.Records, error) {
 		return r, err
 	}
 	undone := map[string]bool{}
+	recalled := map[string]*time.Time{} // a snapshot to the recall that put back what its call changed
 	for _, e := range events {
-		if e.Action == "hook.undone" {
+		switch e.Action {
+		case "hook.undone":
 			undone[e.Detail["snapshot"]] = true
+		case "recall.done":
+			at, err := time.Parse(time.RFC3339Nano, e.At)
+			if err != nil {
+				continue
+			}
+			for _, id := range strings.Fields(e.Detail["snapshots"]) {
+				recalled[id] = &at
+			}
 		}
 	}
 	for _, e := range events {
@@ -167,7 +180,8 @@ func lineageRecords(root string) (lineage.Records, error) {
 		case "hook.guarded":
 			r.Guarded = append(r.Guarded, lineage.Guarded{At: at, Agent: e.Detail["agent"], Session: e.Detail["session"],
 				Tool: e.Detail["tool"], Reach: e.Detail["reach"], Decision: e.Detail["decision"],
-				Snapshot: e.Detail["snapshot"], Kind: e.Detail["kind"], Undone: undone[e.Detail["snapshot"]], Seq: e.Seq})
+				Snapshot: e.Detail["snapshot"], Kind: e.Detail["kind"], Args: e.Detail["args_sha256"],
+				Undone: undone[e.Detail["snapshot"]], Recalled: recalled[e.Detail["snapshot"]], Seq: e.Seq})
 		}
 	}
 	dir := filepath.Join(root, "receipts")
@@ -184,7 +198,8 @@ func lineageRecords(root string) (lineage.Records, error) {
 			return nil // a reconciliation, or another statement: not an action
 		}
 		r.Actions = append(r.Actions, lineage.Action{At: rc.At, Issuer: s.Issuer, Vantage: rc.Vantage, Tool: rc.Tool,
-			Target: rc.Target, Outcome: rc.Outcome, Actor: rc.Actor, Grant: rc.Grant, Index: i})
+			Target: rc.Target, Outcome: rc.Outcome, Actor: rc.Actor, Grant: rc.Grant, Args: hex.EncodeToString(rc.Args[:]),
+			Index: i})
 		return nil
 	})
 	return r, err

@@ -64,7 +64,8 @@ type Action struct {
 	Outcome string    `json:"outcome,omitempty"`
 	Actor   string    `json:"actor,omitempty"`
 	Grant   string    `json:"grant,omitempty"`
-	Index   int       `json:"index"` // in the receipt log
+	Args    string    `json:"args_sha256,omitempty"` // the digest of its arguments, hex
+	Index   int       `json:"index"`                 // in the receipt log
 }
 
 // Guarded is a call a hook recorded before it ran, and the snapshot that
@@ -77,9 +78,12 @@ type Guarded struct {
 	Reach    string    `json:"reach"`
 	Decision string    `json:"decision"`
 	Snapshot string    `json:"snapshot,omitempty"`
-	Kind     string    `json:"kind"` // files, tree or none
-	Undone   bool      `json:"undone,omitempty"`
-	Seq      int64     `json:"seq"` // in the audit log
+	Kind     string    `json:"kind"`                  // files, tree or none
+	Args     string    `json:"args_sha256,omitempty"` // as the call's receipt holds it
+	Undone   bool      `json:"undone,omitempty"`      // put back by aertun hook undo
+	// Recalled is when a recall put back what the call changed.
+	Recalled *time.Time `json:"recalled,omitempty"`
+	Seq      int64      `json:"seq"` // in the audit log
 }
 
 // Records are what Build reads.

@@ -290,6 +290,11 @@ var commandNeeds = map[string]need{
 	// across the audit log, the receipt log and the token store, and writes
 	// nothing: viewing, in the security area, as reading receipts is.
 	"lineage": {action: auth.ActView},
+	// A recall is the kill switch over a whole grant, with files put back:
+	// respond, as disabling an agent is. Checking a certificate reads a
+	// file and a key the caller names.
+	"recall":        {action: auth.ActRespond},
+	"recall verify": {why: "it checks a certificate against a key the caller names, and opens no store"},
 	// A receipt log signs, in this deployment's name, that a statement was
 	// registered: tune, like a proof signed from the store, and register
 	// asks for it itself. Emitting a receipt or a reconciliation signs with
@@ -831,6 +836,7 @@ var commandAreas = map[string]string{
 	"witness":  auth.AreaSecurity,
 	"proxy":    auth.AreaSecurity,
 	"lineage":  auth.AreaSecurity,
+	"recall":   auth.AreaSecurity,
 	"hook log": auth.AreaLog,
 	"twin":     auth.AreaSecurity,
 	"forge":    auth.AreaSecurity, "forge verify": auth.AreaLog,

@@ -16,6 +16,7 @@ import (
 
 	"github.com/aertun/aertun/internal/aep"
 	"github.com/aertun/aertun/internal/auth"
+	"github.com/aertun/aertun/internal/out"
 	"github.com/aertun/aertun/internal/pack"
 	"github.com/aertun/aertun/internal/receiptlog"
 )
@@ -26,6 +27,35 @@ func runHook(t *testing.T, root, event string, args ...string) error {
 	hookStdin = strings.NewReader(event)
 	defer func() { hookStdin = old }()
 	return cmdHook(root, append([]string{"claude-code"}, args...))
+}
+
+// asAdmin presents an administrator's token for the rest of the test.
+func asAdmin(t *testing.T, root string) {
+	t.Helper()
+	ts, err := loadTokens(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, _, err := ts.IssueScoped("cli", "dana@acme.example", auth.RoleAdmin, "/", time.Hour, auth.RoleAdmin, auth.Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveTokens(root, ts); err != nil {
+		t.Fatal(err)
+	}
+	old := flagToken
+	flagToken = secret
+	t.Cleanup(func() { flagToken = old })
+}
+
+// jsonOut captures what a command writes, as JSON.
+func jsonOut(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := w
+	w = &out.Writer{Mode: out.JSON, Out: &buf, Err: os.Stderr}
+	t.Cleanup(func() { w = old })
+	return &buf
 }
 
 func hookSite(t *testing.T) (root, key, pub string) {

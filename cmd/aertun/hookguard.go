@@ -16,6 +16,7 @@ package main
 // credential, and the audit log is exported.
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -25,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aertun/aertun/internal/aep"
 	"github.com/aertun/aertun/internal/atomicfile"
 	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/guard"
@@ -81,6 +83,12 @@ func guardBefore(root, agent string, ev hookEvent) (err error) {
 	}
 	detail := map[string]string{"agent": agent, "tool": ev.Tool, "tool_use": ev.ToolUseID, "session": ev.SessionID,
 		"reach": a.Reach.String(), "decision": decision, "why": a.Why, "snapshot": "", "kind": "none", "covers": why}
+	// The arguments' digest, as the call's receipt holds it: what ties the
+	// receipt to this record, and so to the snapshot that undoes it. A
+	// digest, not the text: a secret in a command stays with the snapshot.
+	if args, err := aep.ArgsDigest(ev.Input); err == nil {
+		detail["args_sha256"] = hex.EncodeToString(args[:])
+	}
 	if snap != nil {
 		// The record's digest, so an undo can tell a record rewritten since.
 		detail["snapshot"], detail["kind"], detail["snapshot_sha256"] = snap.ID, snap.Kind, snap.Digest

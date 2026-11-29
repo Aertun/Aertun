@@ -4,15 +4,10 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
-	"os"
 	"testing"
-	"time"
 
-	"github.com/aertun/aertun/internal/auth"
 	"github.com/aertun/aertun/internal/lineage"
-	"github.com/aertun/aertun/internal/out"
 )
 
 // An agent's lineage holds its sessions, what each did by the receipts,
@@ -25,24 +20,8 @@ func TestLineageShowsWhatAnAgentDidAndWhatPutsItBack(t *testing.T) {
 	if err := runHook(t, root, post, "--agent", "watcher", "--key", key, "--issuer", "https://dev.test/cc"); err != nil {
 		t.Fatal(err)
 	}
-	ts, err := loadTokens(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret, _, err := ts.IssueScoped("cli", "dana@acme.example", auth.RoleAdmin, "/", time.Hour, auth.RoleAdmin, auth.Scope{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := saveTokens(root, ts); err != nil {
-		t.Fatal(err)
-	}
-	oldToken := flagToken
-	flagToken = secret
-	defer func() { flagToken = oldToken }()
-	var buf bytes.Buffer
-	old := w
-	w = &out.Writer{Mode: out.JSON, Out: &buf, Err: os.Stderr}
-	defer func() { w = old }()
+	asAdmin(t, root)
+	buf := jsonOut(t)
 	if err := cmdLineage(root, []string{"watcher"}); err != nil {
 		t.Fatal(err)
 	}

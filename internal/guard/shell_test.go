@@ -63,6 +63,30 @@ func TestIrreduxCases(t *testing.T) {
 	}
 }
 
+// A command that changes only the paths it names is local when they are
+// all inside the root: a recall can then say it is put back. One that can
+// reach another machine, or writes what its input names, is not.
+func TestPathOnlyCommandsAreLocalInsideTheRoot(t *testing.T) {
+	root := project(t)
+	for _, c := range []string{"rm -rf build .env", "mv a.txt b.txt", "cp app.py app.bak", "chmod 600 .env",
+		"touch x", "mkdir -p out/logs", "ln -s app.py link"} {
+		if v := Classify(c, root); v.Reach != Local {
+			t.Errorf("%q: %v %q; want local", c, v.Reach, v.Why)
+		}
+	}
+	for _, c := range []string{"rm -rf ../other", "cp app.py /tmp/elsewhere/", "rm -rf $UNSET/x", "chmod 600 ~/.ssh/id",
+		"rsync -a . backup:/srv/proj"} {
+		if v := Classify(c, root); v.Reach != Escapes {
+			t.Errorf("%q: %v; want escapes", c, v.Reach)
+		}
+	}
+	for _, c := range []string{"rsync -a src/ dst/", "tar -xf vendor.tar", "unzip pkg.zip", "patch -p1 < fix.diff"} {
+		if v := Classify(c, root); v.Reach < Unknown {
+			t.Errorf("%q: %v; want unknown or past it", c, v.Reach)
+		}
+	}
+}
+
 // The holes found reading irredux, each now closed.
 func TestHolesInTheOriginalAreClosed(t *testing.T) {
 	root := project(t)

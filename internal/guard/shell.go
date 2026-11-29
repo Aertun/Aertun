@@ -716,6 +716,14 @@ func findStarts(args []string) []string {
 var fileMutators = set("rm", "rmdir", "unlink", "mv", "cp", "ln", "chmod", "chown", "chgrp", "truncate",
 	"install", "shred", "tee", "touch", "mkdir", "rsync", "tar", "unzip", "patch")
 
+// pathOnly are the file mutators that change only the paths they name and
+// run nothing: with each path checked, their reach is the working tree.
+// rsync can reach another machine (host:path), and tar, unzip, patch and
+// install write paths their input names or run what they are given, so
+// those stay unknown.
+var pathOnly = set("rm", "rmdir", "unlink", "mv", "cp", "ln", "chmod", "chown", "chgrp", "truncate", "shred",
+	"touch", "mkdir")
+
 // inlineCode finds the code a -c (or -e) flag gives, in a cluster too
 // (bash -lc).
 func inlineCode(args []string, flag string) (string, bool) {
@@ -921,6 +929,9 @@ func commandReach(name string, args []string, at place, v vars, depth int) (Reac
 	}
 	if readOnlyCommands[name] {
 		return ReadOnly, ""
+	}
+	if pathOnly[name] {
+		return Local, "" // each path it names is checked: one outside the root escapes
 	}
 	if subs, ok := subcommandTools[name]; ok {
 		if subs[subcommand(name, args)] {

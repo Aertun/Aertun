@@ -247,6 +247,15 @@ var coverage = map[string]surfaces{
 		NoMCP: "it speaks in the gateway's name about agents' calls; an agent " +
 			"able to run it could sign the gateway's account of its own actions",
 	},
+	// A grant recalled: revoked, put back, certified.
+	"recall": {
+		Why: "it is the incident's own act, run at the terminal by the " +
+			"responder who holds the signing key; the console shows its " +
+			"effects on the agents board, the audit log and the receipts",
+		NoMCP: "an agent able to recall grants could take back other agents' " +
+			"authority and roll back their work; a recall is decided about " +
+			"agents, never by one",
+	},
 	// The effect-lineage index: grants, what was delegated from them, and
 	// what was done under them.
 	"lineage": {

@@ -326,6 +326,9 @@ aertun hook log      # what the agent did, and what can be put back
 aertun hook undo     # the project as it was before the last guarded call (undoable too)
 aertun hook explain "curl -X POST https://api.example/charge -d amount=500"
 aertun lineage claude-code   # every session, what each did, and what puts each back
+aertun recall claude-code    # the plan: what would be revoked, put back, and not
+aertun recall claude-code --execute --why "prompt-injected" \
+  --key responder.key --issuer https://aertun.example --out recall.json
 ```
 
 The snapshots are Aertun's own, content-addressed and kept beside the store
@@ -334,6 +337,13 @@ and never include the store itself, so an undo cannot roll back the audit
 log. A restore will not write through a link the agent left, and restores
 only a snapshot record the audit log holds unchanged. The classification is
 irredux's, ported and tightened.
+
+A recall disables the agent and revokes its tokens first, then puts each
+project back as it was before the agent's first change and each file it
+wrote outside them as it was before, and signs a certificate of what it did.
+The certificate names what a snapshot cannot take back: the payment a
+gateway saw, the push, the request that sent data. `aertun recall verify
+recall.json --public-key responder.pub.json` checks one offline.
 
 The transparency log answers each registration with an RFC 9942 receipt
 in each of its algorithms, Ed25519 and ML-DSA-65, and both are required.
