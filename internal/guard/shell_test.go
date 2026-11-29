@@ -160,7 +160,10 @@ func TestParse(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	for _, bad := range []string{`echo "open`, `echo 'open`, `echo $'\x41'`} {
+	if cmds, _, ok := parse(`printf $'a\x41\tb\101\u00e9' x`); !ok || cmds[0].words[1] != "aA\tbAé" {
+		t.Fatalf("$'...' decoding: %+v %v", cmds, ok)
+	}
+	for _, bad := range []string{`echo "open`, `echo 'open`, `echo $'open`} {
 		if _, _, ok := parse(bad); ok {
 			t.Errorf("%q parsed", bad)
 		}
@@ -379,5 +382,43 @@ func TestTheThirdReviewsCasesAreClosed(t *testing.T) {
 		if v := Classify(c, root); v.Removes != removes {
 			t.Errorf("%q: removes %v", c, v.Removes)
 		}
+	}
+}
+
+// The fourth review's reproductions.
+func TestTheFourthReviewsCasesAreClosed(t *testing.T) {
+	root := project(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	os.Mkdir(filepath.Join(root, ".git"), 0o700)
+	os.MkdirAll(filepath.Join(home, "other", "deep"), 0o700)
+	if err := os.Symlink(filepath.Join(home, "other", "deep"), filepath.Join(root, "link")); err != nil {
+		t.Skip(err)
+	}
+	os.MkdirAll(filepath.Join(root, "vendor", "lib", ".git"), 0o700)
+	escapes := []string{
+		// A .. after a link is taken from where the link points.
+		"rm -rf link/../x", "chmod 000 link/../x", "echo hi > link/../x",
+		// $'...' is decoded, and a command that cannot be parsed is read carefully.
+		"rm -rf ~/other $'x'", "rm -rf $'/tmp/x'", "rm -rf ~/x 'open",
+		// Nested defaults.
+		"rm -rf ${X:-${HOME}}", "rm -rf ${X:-${HOME}/other}",
+		// A nested repository's store.
+		"rm -rf vendor/lib/.git", "rm -rf */*/.git", "find vendor -name .git -exec rm -rf {} +", "rm -rf vendor/lib",
+		// Readable code is read.
+		"eval 'rm -rf ~/other'", "(( $(rm -rf ~/other) ))", "echo $(( $(rm -rf ~/other) ))",
+		// Keys typed into a pane, paths read from input.
+		"tmux send-keys -t 0 'rm -rf ~/other' Enter", "echo ~/other | xargs rm -rf",
+	}
+	for _, c := range escapes {
+		if v := Classify(c, root); v.Reach != Escapes {
+			t.Errorf("%q: %v %q; want escapes", c, v.Reach, v.Why)
+		}
+	}
+	if v := Classify("rm -rf ~/other $'x'", root); !v.Removes {
+		t.Error("a removal with $'...' in it does not remove")
+	}
+	if real := resolvePath(root + "/link/../x"); real != filepath.Join(resolvePath(home), "other", "x") {
+		t.Fatalf("link/../x resolved to %s", real)
 	}
 }

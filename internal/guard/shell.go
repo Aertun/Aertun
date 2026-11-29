@@ -352,6 +352,7 @@ func classifyText(text string, at place, v vars, depth int) finding {
 			f.raise(Escapes, why)
 		}
 		f.raise(Unknown, "the quoting does not close, so what runs cannot be read")
+		f.add(unparsedFinding(text))
 		return f
 	}
 	if why := matchEscape(stripped); why != "" {
@@ -563,11 +564,20 @@ func commandFinding(c simple, at place, v vars, depth int) (f finding, movedAway
 			f.add(classifyText(strings.Join(words[i:], " "), at, v, depth+1))
 			return f, movedAway
 		case "tmux", "screen":
-			// The command a new session or window runs is a shell string,
-			// its last word.
-			if len(words) > i+1 {
-				f.raise(Unknown, whyUnknown)
-				f.add(classifyText(words[len(words)-1], at, v, depth+1))
+			// Keys typed into a pane are a command; so is what a new
+			// session or window runs, its last word.
+			rest := words[i+1:]
+			f.raise(Unknown, whyUnknown)
+			if hasAny(rest, "send-keys", "send", "stuff") {
+				var typed []string
+				for _, w := range rest {
+					if !strings.HasPrefix(w, "-") && !tmuxKeys[w] {
+						typed = append(typed, w)
+					}
+				}
+				f.add(classifyText(strings.Join(typed, " "), at, v, depth+1))
+			} else if len(rest) > 0 {
+				f.add(classifyText(rest[len(rest)-1], at, v, depth+1))
 			}
 			return f, movedAway
 		case "chroot":
@@ -600,6 +610,11 @@ func commandFinding(c simple, at place, v vars, depth int) (f finding, movedAway
 			}
 			if i >= len(words) {
 				return f, movedAway
+			}
+			if spec.unknownArgs && fileMutators[filepath.Base(words[i])] {
+				// Paths read from input: where it writes is not known.
+				f.raise(Escapes, "changes files named on its input, so where it writes is not known")
+				f.removes = true
 			}
 			g, moved := commandFinding(simple{words: words[i:]}, at, v, depth)
 			f.add(g)
@@ -657,6 +672,11 @@ func commandFinding(c simple, at place, v vars, depth int) (f finding, movedAway
 		g, moved := commandFinding(simple{words: args}, at, v, depth)
 		f.add(g)
 		return f, movedAway || moved
+	case name == "eval":
+		// eval's words are a command; written out, they can be read.
+		f.raise(Unknown, whyOpaque)
+		f.add(classifyText(strings.Join(args, " "), at, v, depth+1))
+		return f, movedAway
 	case opaqueWords[name]:
 		f.raise(Unknown, whyOpaque)
 		return f, movedAway
@@ -1175,8 +1195,8 @@ func placeFinding(real string, at place, m pathMode) finding {
 		f.raise(Escapes, whyOutside)
 	case inGit(real, at.root):
 		f.raise(Escapes, whyGit)
-	case m.removes && real == at.root && hasGit(at.root):
-		f.raise(Escapes, "removes the project, and git's own store with it, which no snapshot holds")
+	case m.removes && hasGit(real):
+		f.raise(Escapes, "removes a repository, and its own store with it, which no snapshot holds")
 	}
 	return f
 }
@@ -1200,21 +1220,30 @@ func globFinding(pattern string, at place, m pathMode) finding {
 		return f
 	}
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(at.cwd, p)
+		p = at.cwd + string(filepath.Separator) + p
 	}
-	parts := strings.Split(p, string(filepath.Separator))
+	sep := string(filepath.Separator)
+	parts := strings.Split(p, sep)
 	k := 0
 	for k < len(parts) && !strings.ContainsAny(parts[k], "*?[") {
 		k++
 	}
-	dir := resolvePath(string(filepath.Separator) + filepath.Join(parts[:k]...))
+	dir := resolvePath(strings.Join(parts[:k], sep))
 	switch {
 	case !within(dir, at.root):
 		f.raise(Escapes, whyOutside)
 	case inGit(dir, at.root):
 		f.raise(Escapes, whyGit)
-	case dir == at.root && k < len(parts) && dotMatch(parts[k], ".git") && hasGit(at.root):
-		f.raise(Escapes, whyGit)
+	default:
+		// A component, at any depth, that is or matches a repository's own
+		// store, as the shell matches it.
+		for _, c := range parts[k:] {
+			for _, store := range repoStores {
+				if strings.EqualFold(c, store) || dotMatch(c, store) {
+					f.raise(Escapes, whyGit)
+				}
+			}
+		}
 	}
 	return f
 }
@@ -1234,19 +1263,35 @@ func within(p, root string) bool {
 	return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
 }
 
-// inGit reports whether p is the root's .git or under it, in either case.
+// repoStores are version control's own stores, which no snapshot holds.
+var repoStores = []string{".git", ".hg", ".svn"}
+
+// inGit reports whether p, inside the root, is a repository's store or
+// under one, at any depth (a submodule's or a vendored repository's
+// included), in either case.
 func inGit(p, root string) bool {
 	rel, err := filepath.Rel(root, p)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return false
 	}
-	first, _, _ := strings.Cut(rel, string(filepath.Separator))
-	return strings.EqualFold(first, ".git")
+	for _, c := range strings.Split(rel, string(filepath.Separator)) {
+		for _, store := range repoStores {
+			if strings.EqualFold(c, store) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-func hasGit(root string) bool {
-	_, err := os.Lstat(filepath.Join(root, ".git"))
-	return err == nil
+// hasGit reports whether dir holds a repository's store.
+func hasGit(dir string) bool {
+	for _, store := range repoStores {
+		if _, err := os.Lstat(filepath.Join(dir, store)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // outsideRoot reports whether arg names a path outside the root, or one
@@ -1269,9 +1314,6 @@ func outsideRoot(arg string, at place, v vars) bool {
 	return false
 }
 
-// varRef finds a parameter expansion: ${...}, $NAME, or a special one.
-var varRef = regexp.MustCompile(`\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]`)
-
 // expand is the values a word may take, its variables replaced by every
 // value the command gave them, or the environment's. known is false when
 // the shell builds part of it at run time from something not read here: a
@@ -1286,7 +1328,11 @@ func expand(arg string, v vars) (out []string, known bool) {
 	}
 	out = []string{""}
 	last := 0
-	for _, loc := range varRef.FindAllStringIndex(arg, -1) {
+	refs, ok := findRefs(arg)
+	if !ok {
+		return nil, false
+	}
+	for _, loc := range refs {
 		vals, ok := refValues(arg[loc[0]:loc[1]], v)
 		if !ok {
 			return nil, false
@@ -1307,6 +1353,48 @@ func expand(arg string, v vars) (out []string, known bool) {
 		out[i] += arg[last:]
 	}
 	return out, true
+}
+
+// findRefs finds each parameter expansion in a word, ${...} with its
+// braces nested; ok is false for one that does not close.
+func findRefs(arg string) (refs [][2]int, ok bool) {
+	for i := 0; i < len(arg); i++ {
+		if arg[i] != '$' || i+1 >= len(arg) {
+			continue
+		}
+		switch c := arg[i+1]; {
+		case c == '{':
+			depth := 0
+			j := i + 1
+			for ; j < len(arg); j++ {
+				if arg[j] == '{' {
+					depth++
+				} else if arg[j] == '}' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			if j >= len(arg) {
+				return nil, false
+			}
+			refs = append(refs, [2]int{i, j + 1})
+			i = j
+		case c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'):
+			j := i + 2
+			for j < len(arg) && (arg[j] == '_' || (arg[j] >= 'A' && arg[j] <= 'Z') || (arg[j] >= 'a' && arg[j] <= 'z') ||
+				(arg[j] >= '0' && arg[j] <= '9')) {
+				j++
+			}
+			refs = append(refs, [2]int{i, j})
+			i = j - 1
+		case strings.ContainsRune("0123456789@*#?$!-", rune(c)):
+			refs = append(refs, [2]int{i, i + 2})
+			i++
+		}
+	}
+	return refs, true
 }
 
 // refValues is the values one parameter expansion may take.
@@ -1477,37 +1565,47 @@ func resolveArg(arg string, at place) (string, bool) {
 		return "", false
 	}
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(at.cwd, p)
+		p = at.cwd + string(filepath.Separator) + p // not Join, which would collapse a .. too early
 	}
-	return resolvePath(filepath.Clean(p)), true
+	return resolvePath(p), true
 }
 
-// resolvePath follows every symbolic link in p, so a link inside the root
-// that points out of it counts as out: a link whose target is not there
-// yet included, since writing through it makes the target where it
-// points.
-func resolvePath(p string) string { return resolveDepth(p, 0) }
+// resolvePath is where an absolute path leads as the kernel walks it: one
+// component at a time, every symbolic link followed where it stands, and a
+// .. taken from what is already resolved, never collapsed in the text
+// first. link/../x, with link pointing elsewhere, is beside where link
+// points. A link whose target is not there yet counts as its target, since
+// writing through it makes the target there.
+func resolvePath(p string) string { return walkPath(p, 0) }
 
-func resolveDepth(p string, depth int) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+func walkPath(p string, depth int) string {
+	sep := string(filepath.Separator)
+	vol := filepath.VolumeName(p)
+	cur := vol + sep
+	if depth > 40 {
+		return filepath.Clean(p)
 	}
-	if depth < 40 {
-		if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			if t, err := os.Readlink(p); err == nil {
+	for _, c := range strings.Split(p[len(vol):], sep) {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, c) // one name onto a resolved prefix
+		if info, err := os.Lstat(next); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if t, err := os.Readlink(next); err == nil {
 				if !filepath.IsAbs(t) {
-					t = filepath.Join(filepath.Dir(p), t)
+					t = cur + sep + t
 				}
-				return resolveDepth(filepath.Clean(t), depth+1)
+				cur = walkPath(t, depth+1)
+				continue
 			}
 		}
+		cur = next
 	}
-	dir, base := filepath.Split(p)
-	dir = filepath.Clean(dir)
-	if dir == p {
-		return p
-	}
-	return filepath.Join(resolveDepth(dir, depth+1), base)
+	return cur
 }
 
 func resolveRoot(root string) string {
@@ -1631,10 +1729,41 @@ var gitNames = []string{".git", "HEAD", "config", "index", "packed-refs", "descr
 	"0123456789abcdef0123456789abcdef012345"}
 
 // findTouchesGit reports whether a find that deletes or runs commands
-// walks into the root's .git: a start path at the root or above, no
-// exclusion of .git written out, and no name filter that keeps it out.
+// reaches a repository's store: one it names (-name .git), or the root's
+// when its walk starts at the root or above with no exclusion of .git
+// written out and no name filter that keeps it out.
 func findTouchesGit(args []string, at place, v vars) bool {
-	if at.root == "" || !hasGit(at.root) {
+	if at.root == "" {
+		return false
+	}
+	var names []string
+	excluded := false
+	for _, a := range args {
+		if a == "-prune" || a == "-not" || a == "!" {
+			for _, b := range args {
+				if strings.Contains(strings.ToLower(b), ".git") {
+					excluded = true // -path ./.git -prune: kept out of the walk
+				}
+			}
+		}
+	}
+	if excluded {
+		return false
+	}
+	for i, a := range args {
+		if (a == "-name" || a == "-iname" || a == "-path" || a == "-ipath") && i+1 < len(args) {
+			n := args[i+1]
+			for _, store := range repoStores {
+				if ok, _ := filepath.Match(strings.ToLower(filepath.Base(n)), store); ok {
+					return true // it looks for repositories' stores
+				}
+			}
+			if a == "-name" || a == "-iname" {
+				names = append(names, n)
+			}
+		}
+	}
+	if !hasGit(at.root) {
 		return false
 	}
 	starts := findStarts(args)
@@ -1651,9 +1780,9 @@ func findTouchesGit(args []string, at place, v vars) bool {
 		}
 		for _, p := range values {
 			if !filepath.IsAbs(p) {
-				p = filepath.Join(at.cwd, p)
+				p = at.cwd + string(filepath.Separator) + p
 			}
-			real := resolvePath(filepath.Clean(p))
+			real := resolvePath(p)
 			if within(git, real) || inGit(real, at.root) {
 				reaches = true
 			}
@@ -1662,23 +1791,11 @@ func findTouchesGit(args []string, at place, v vars) bool {
 	if !reaches {
 		return false
 	}
-	var names []string
-	for i, a := range args {
-		if strings.Contains(a, ".git") {
-			return false // .git handled in the expression, as -path ./.git -prune
-		}
-		if (a == "-name" || a == "-iname") && i+1 < len(args) {
-			names = append(names, args[i+1])
-		}
-	}
 	if len(names) == 0 {
 		return true
 	}
 	for _, n := range names {
 		for _, g := range gitNames {
-			if ok, _ := filepath.Match(n, g); ok {
-				return true
-			}
 			if ok, _ := filepath.Match(strings.ToLower(n), strings.ToLower(g)); ok {
 				return true
 			}
@@ -1711,4 +1828,36 @@ func matchLoose(line string) string {
 		}
 	}
 	return ""
+}
+
+// tmuxKeys are key names send-keys types, not text.
+var tmuxKeys = set("Enter", "C-m", "C-c", "C-d", "Escape", "Tab", "Space", "BSpace", "Up", "Down", "Left", "Right",
+	"send-keys", "send", "stuff", "-X")
+
+// unparsedFinding is a careful reading of text that does not parse: a
+// file-changing command's name beside a word that could name a path
+// outside (an absolute or home path, a .., a variable) escapes, since the
+// path check cannot run.
+func unparsedFinding(text string) finding {
+	var f finding
+	fields := strings.Fields(text)
+	changes := false
+	for _, w := range fields {
+		name := filepath.Base(strings.Trim(w, `"';(){}`))
+		if fileMutators[name] {
+			changes = true
+			f.removes = f.removes || name != "mkdir" && name != "touch"
+		}
+	}
+	if !changes {
+		return f
+	}
+	for _, w := range fields {
+		w = strings.TrimLeft(w, `$"'`)
+		if strings.HasPrefix(w, "/") || strings.HasPrefix(w, "~") || strings.Contains(w, "..") || strings.Contains(w, "$") {
+			f.raise(Escapes, "cannot be read, and changes files beside a path that may be outside the directory")
+			break
+		}
+	}
+	return f
 }

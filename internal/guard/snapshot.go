@@ -236,11 +236,14 @@ func (st *Store) TakeFiles(paths []string, root, summary string) (*Snapshot, err
 	s := &Snapshot{ID: newID(), Kind: "files", Root: root, At: st.now().UTC(), Summary: summary}
 	kept := 0
 	for _, p := range paths {
-		p = filepath.Clean(p)
-		f := File{Path: p, Dir: resolvePath(filepath.Dir(p))}
+		// The file the write lands on: through every link, as the kernel
+		// resolves it. A write through a link changes its target, and the
+		// target is what an undo must put back.
+		p = resolvePath(p)
+		f := File{Path: p, Dir: filepath.Dir(p)}
 		info, err := os.Lstat(p)
 		switch {
-		case st.isKept(resolvePath(p)):
+		case st.isKept(p):
 			f.Skipped = "in the deployment's own records, which are never snapshotted or rolled back"
 		case errors.Is(err, fs.ErrNotExist):
 			f.Absent = true

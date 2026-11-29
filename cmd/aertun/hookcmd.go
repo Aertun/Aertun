@@ -159,7 +159,13 @@ func cmdHook(root string, args []string) error {
 		if ev.Event == "PostToolUseFailure" {
 			outcome = "error"
 		}
-		return hookReceipt(root, *agent, *keyAt, *issuer, *target, servers, ev, outcome, time.Now())
+		err := hookReceipt(root, *agent, *keyAt, *issuer, *target, servers, ev, outcome, time.Now())
+		// The snapshot store is pruned after a call, never before one: no
+		// decision waits on it.
+		if st, serr := guardStore(root); serr == nil {
+			st.PruneDaily()
+		}
+		return err
 	}
 	return nil // an event this hook has nothing to say about
 }

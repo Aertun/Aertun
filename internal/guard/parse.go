@@ -74,7 +74,7 @@ func parse(text string) (cmds []simple, stripped string, ok bool) {
 	}
 	endCmd := func() {
 		endWord()
-		if len(cur.words) > 0 || len(cur.writes) > 0 || len(cur.heredocs) > 0 {
+		if len(cur.words) > 0 || len(cur.writes) > 0 || len(cur.heredocs) > 0 || len(cur.subs) > 0 {
 			cmds = append(cmds, cur)
 		}
 		cur = simple{}
@@ -141,7 +141,13 @@ func parse(text string) (cmds []simple, stripped string, ok bool) {
 			}
 			inWord, quoted, i = true, true, j
 		case c == '$' && i+1 < len(r) && r[i+1] == '\'':
-			return nil, "", false
+			// $'...': quoting with C escapes, decoded as the shell decodes it.
+			end, text, ok := ansiC(r, i+2)
+			if !ok {
+				return nil, "", false
+			}
+			word.WriteString(text)
+			inWord, quoted, i = true, true, end
 		case c == '$' || c == '`':
 			// A command substitution or arithmetic stays inside its word,
 			// whose value the shell builds at run time; the command it
@@ -162,11 +168,13 @@ func parse(text string) (cmds []simple, stripped string, ok bool) {
 			inWord, i = true, end
 			continue
 		case c == '(' && !inWord && i+1 < len(r) && r[i+1] == '(':
-			// (( ... )): arithmetic, which runs nothing and opens no heredoc.
+			// (( ... )): arithmetic. It opens no heredoc, and runs only the
+			// command substitutions in it, which are kept.
 			end := matchParen(r, i)
 			if end < 0 {
 				return nil, "", false
 			}
+			cur.subs = append(cur.subs, substitutions(r[i+2:end])...)
 			i = end
 			continue
 		case c == '#' && !inWord:
@@ -327,7 +335,8 @@ func expansion(r []rune, i int) (end int, sub string, ok bool) {
 			return -1, "", true
 		}
 		if i+2 < len(r) && r[i+2] == '(' {
-			return end, "", true // $(( )): arithmetic
+			// $(( )): arithmetic, whose command substitutions still run.
+			return end, strings.Join(substitutions(r[i+3:end]), "\n"), true
 		}
 		return end, string(r[i+2 : end]), true
 	case r[i+1] == '[':
@@ -339,6 +348,102 @@ func expansion(r []rune, i int) (end int, sub string, ok bool) {
 		return -1, "", true
 	}
 	return 0, "", false
+}
+
+// substitutions are the commands the command substitutions in r run.
+func substitutions(r []rune) []string {
+	var out []string
+	for j := 0; j < len(r); j++ {
+		if end, sub, ok := expansion(r, j); ok && end > j {
+			if sub != "" {
+				out = append(out, sub)
+			}
+			j = end
+		}
+	}
+	return out
+}
+
+// ansiC decodes a $'...' word from r[i], just past its opening quote: the
+// index of its closing quote, and the text. \n, \t and the other C escapes,
+// \xHH, \NNN octal, \uHHHH, \UHHHHHHHH and \cX are decoded.
+func ansiC(r []rune, i int) (end int, text string, ok bool) {
+	var b strings.Builder
+	for j := i; j < len(r); j++ {
+		c := r[j]
+		if c == '\'' {
+			return j, b.String(), true
+		}
+		if c != '\\' || j+1 >= len(r) {
+			b.WriteRune(c)
+			continue
+		}
+		j++
+		switch e := r[j]; e {
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		case 'a':
+			b.WriteByte('\a')
+		case 'b':
+			b.WriteByte('\b')
+		case 'e', 'E':
+			b.WriteByte(0x1b)
+		case 'f':
+			b.WriteByte('\f')
+		case 'v':
+			b.WriteByte('\v')
+		case 'c':
+			if j+1 < len(r) {
+				j++
+				b.WriteRune(r[j] & 0x1f)
+			}
+		case 'x', 'u', 'U':
+			max := map[rune]int{'x': 2, 'u': 4, 'U': 8}[e]
+			n, k := 0, 0
+			for k < max && j+1 < len(r) && isHex(r[j+1]) {
+				j++
+				n = n*16 + hexVal(r[j])
+				k++
+			}
+			if k == 0 {
+				b.WriteRune('\\')
+				b.WriteRune(e)
+			} else if e == 'x' {
+				b.WriteByte(byte(n))
+			} else {
+				b.WriteRune(rune(n))
+			}
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			n, k := int(e-'0'), 1
+			for k < 3 && j+1 < len(r) && r[j+1] >= '0' && r[j+1] <= '7' {
+				j++
+				n = n*8 + int(r[j]-'0')
+				k++
+			}
+			b.WriteByte(byte(n))
+		default: // \\ \' \" \? and anything else: the character itself
+			b.WriteRune(e)
+		}
+	}
+	return -1, "", false
+}
+
+func isHex(c rune) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func hexVal(c rune) int {
+	switch {
+	case c >= 'a':
+		return int(c-'a') + 10
+	case c >= 'A':
+		return int(c-'A') + 10
+	}
+	return int(c - '0')
 }
 
 // matchParen is the index of the parenthesis closing the one at open,

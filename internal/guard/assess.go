@@ -44,13 +44,13 @@ func Assess(tool string, input map[string]any, cwd, root string) Assessment {
 		a := Assessment{Verdict: Verdict{Reach: Local, Snapshot: true}, Summary: tool + " " + path}
 		if path != "" {
 			if !filepath.IsAbs(path) {
-				path = filepath.Join(cwd, path)
+				path = cwd + string(filepath.Separator) + path // not Join: a .. is the kernel's to resolve
 			}
-			a.Files = []string{filepath.Clean(path)}
+			a.Files = []string{path}
 			// git runs what its hooks and configuration name, later and
 			// unasked: writing them is a one-way door even with the file
 			// kept.
-			if real := resolvePath(filepath.Clean(path)); root != "" {
+			if real := resolvePath(path); root != "" {
 				for _, git := range gitDirs(resolveRoot(root)) {
 					if real == filepath.Join(git, "config") || strings.HasPrefix(real, filepath.Join(git, "hooks")+string(filepath.Separator)) {
 						a.Reach, a.Ask = Escapes, true

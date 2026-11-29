@@ -89,9 +89,6 @@ func guardBefore(root, agent string, ev hookEvent) (err error) {
 		Principal: "claude-code-hook", Kind: audit.KindAI, Model: "claude-code", Detail: detail}); err != nil {
 		fmt.Fprintf(os.Stderr, "aertun hook: the guarded call could not be recorded in the audit log: %v\n", err)
 	}
-	if st, err := guardStore(root); err == nil {
-		defer st.PruneDaily() // after the decision is written; never waits
-	}
 	if decision != "ask" {
 		return nil
 	}

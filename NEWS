@@ -154,7 +154,17 @@ Unreleased
   `rules` lists the one-way doors, and `install` writes the hook into
   Claude Code's settings, touching only its own hooks, through a link
   when the settings are one.  An event the kill switch cannot read (not
-  JSON, or past 16 MiB) is now refused before a call, not passed.
+  JSON, or past 16 MiB) is now refused before a call, not passed.  A path
+  is resolved as the kernel walks it (a .. after a link is beside where
+  the link points), $'...' is decoded, a nested repository's store is as
+  protected as the root's, and eval's text, the commands inside
+  arithmetic and keys typed into a tmux pane are classified too.
+
+* A read of the event store beside a writer no longer fails on the line
+  the writer is part way through.  A segment still being appended to may
+  end in an unfinished line; it is now left until it is whole, and the
+  reader sees the store as it stood a moment before.  A sealed segment is
+  read as strictly as before, a torn line there being damage.
 
 * `aertun research export` writes the dataset a paper's figures are drawn
   from, so that every figure traces back to a signed file.  It holds
