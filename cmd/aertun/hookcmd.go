@@ -250,7 +250,17 @@ func hookReceipt(root, agent, keyAt, issuer, builtin string, servers map[string]
 	}
 	return issueReceipt(dir, l, signer, issuer, aep.Receipt{
 		Action:  aep.Action{Target: resource, Tool: tool, Args: args},
-		Vantage: "agent", At: now, Actor: agent, Outcome: outcome}, now)
+		Vantage: "agent", At: now, Actor: agent, Grant: sessionGrant(agent, ev.SessionID), Outcome: outcome}, now)
+}
+
+// sessionGrant is the authority a session's calls ran under, as the lineage
+// index keys it: agent/session, as a run token's id is agent/run. None when
+// the session is not named.
+func sessionGrant(agent, session string) string {
+	if session == "" {
+		return ""
+	}
+	return agent + "/" + session
 }
 
 // issueReceipt numbers r as the issuer's next receipt, signs it, and

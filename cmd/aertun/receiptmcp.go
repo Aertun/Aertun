@@ -115,7 +115,7 @@ func appendCallReceipt(root, resource string, c *Caller, params json.RawMessage,
 		actor = c.Agent
 	}
 	r := aep.Receipt{Action: aep.Action{Target: resource, Tool: p.Name, Args: args}, Vantage: "target",
-		At: now, Actor: actor, Grant: c.Run, Outcome: outcome}
+		At: now, Actor: actor, Grant: callerGrant(c), Outcome: outcome}
 	b, err := aep.Emit(l.Signer(), resource, r, now)
 	if err != nil {
 		return false, err
@@ -124,4 +124,18 @@ func appendCallReceipt(root, resource string, c *Caller, params json.RawMessage,
 		return false, err
 	}
 	return true, nil
+}
+
+// callerGrant is the authority a call through the agent interface ran
+// under, as the lineage index keys it: agent/run for a run token, as the
+// hook and the proxy name agent/session; else the presented token's own
+// id, so an app's calls under a consent can be found too.
+func callerGrant(c *Caller) string {
+	switch {
+	case c.Agent != "" && c.Run != "":
+		return c.Agent + "/" + c.Run
+	case c.Run != "":
+		return c.Run
+	}
+	return c.Proof.ID
 }

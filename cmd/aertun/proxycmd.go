@@ -630,7 +630,7 @@ func (p *mcpProxy) call(server io.Writer, line []byte, f map[string]json.RawMess
 		return nil
 	}
 	r := aep.Receipt{Action: aep.Action{Target: p.target, Tool: tool, Args: digest},
-		Vantage: "gateway", At: p.rec.now(), Actor: p.agent}
+		Vantage: "gateway", At: p.rec.now(), Actor: p.agent, Grant: sessionGrant(p.agent, p.sessionID)}
 	if err := r.Check(); err != nil {
 		p.tally(&p.count.malformed)
 		p.reply(rawID, rpcParams, "aertun: the call cannot be receipted, so it is refused: "+err.Error(), nil)

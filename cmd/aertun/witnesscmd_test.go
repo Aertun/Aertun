@@ -416,3 +416,19 @@ func TestTheWitnessRefusesWhatAServerCouldReadOtherwise(t *testing.T) {
 		}
 	}
 }
+
+// The credential the gateway says a call ran under is the receipt's grant.
+func TestTheWitnessReceiptsTheGrantTheGatewayNames(t *testing.T) {
+	root, _, parties, wt, c, _ := witnessSite(t)
+	res, err := c.CheckRequest(context.Background(), &extmcp.Request{ServiceNames: []string{"fs"}, Method: "tools/call",
+		Metadata: gateway("agent-7", "grant", "jti-42"), Params: []byte(`{"name":"read_file","arguments":{}}`)})
+	if err != nil || res.Deny != nil {
+		t.Fatalf("%v %+v", err, res)
+	}
+	c.CheckResponse(context.Background(), &extmcp.Response{ServiceNames: []string{"fs"}, Method: "tools/call",
+		Metadata: gateway("agent-7", "grant", "jti-42", "aertun_call", res.Metadata["aertun_call"]), Result: []byte(`{}`)})
+	got := gatewayReceipts(t, wt, root, parties[1].issuer)
+	if len(got) != 1 || got[0].Grant != "jti-42" {
+		t.Fatalf("%+v", got)
+	}
+}

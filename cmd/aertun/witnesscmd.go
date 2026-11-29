@@ -50,6 +50,7 @@ const witnessUsage = `usage:
 // on the request and read back on the response.
 const (
 	witnessActorKey  = "actor"
+	witnessGrantKey  = "grant" // optional: the credential the call ran under, e.g. jwt.jti
 	witnessSecretKey = "aertun_secret"
 	witnessCallKey   = "aertun_call"
 )
@@ -203,6 +204,7 @@ func agwConfig(addr, secretAt string) string {
           tools/call: full
         metadata:
           %s: jwt.sub   # who is calling, from the gateway's own authentication
+          # grant: jwt.jti   # optional: the credential it called under, for aertun lineage
           %s: '"<the contents of %s>"'
           %s: mcpGuardrails.%s
 
@@ -307,9 +309,10 @@ func (wt *agwWitness) CheckRequest(_ context.Context, req *extmcp.Request) (*ext
 		return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: extmcp.Invalid, Reason: "aertun: " + err.Error()}}, nil
 	}
 	actor, _ := req.Metadata[witnessActorKey].(string)
+	grant, _ := req.Metadata[witnessGrantKey].(string)
 	now := wt.now()
 	r := aep.Receipt{Action: aep.Action{Target: wt.target(req.ServiceNames), Tool: name, Args: args},
-		Vantage: "gateway", At: now, Actor: actor}
+		Vantage: "gateway", At: now, Actor: actor, Grant: grant}
 	// What cannot be receipted is refused before it reaches the server,
 	// not discovered after: a call the gateway passed is one it witnessed.
 	if err := r.Check(); err != nil {

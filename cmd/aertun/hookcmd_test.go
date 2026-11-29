@@ -174,3 +174,24 @@ func TestTheAgentAndTheServerAgree(t *testing.T) {
 		t.Fatalf("the agent's account and the server's do not agree: %v", err)
 	}
 }
+
+// A session's calls are receipted under the session as their grant,
+// agent/session, as a run token's calls are under agent/run.
+func TestTheHookReceiptsNameTheSession(t *testing.T) {
+	root, key, _ := hookSite(t)
+	post := `{"session_id":"sess-9","hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/a"}}`
+	if err := runHook(t, root, post, "--agent", "watcher", "--key", key, "--issuer", "https://dev.test/cc"); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := receiptlog.Open(filepath.Join(root, "receipts"), "")
+	var grants []string
+	l.Each(func(_ int, e []byte) error {
+		if _, r, err := aep.ReadReceipt(e); err == nil {
+			grants = append(grants, r.Grant)
+		}
+		return nil
+	})
+	if len(grants) != 1 || grants[0] != "watcher/sess-9" {
+		t.Fatalf("%v", grants)
+	}
+}

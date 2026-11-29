@@ -325,6 +325,7 @@ something goes wrong:
 aertun hook log      # what the agent did, and what can be put back
 aertun hook undo     # the project as it was before the last guarded call (undoable too)
 aertun hook explain "curl -X POST https://api.example/charge -d amount=500"
+aertun lineage claude-code   # every session, what each did, and what puts each back
 ```
 
 The snapshots are Aertun's own, content-addressed and kept beside the store

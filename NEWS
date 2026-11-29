@@ -160,6 +160,20 @@ Unreleased
   protected as the root's, and eval's text, the commands inside
   arithmetic and keys typed into a tmux pane are classified too.
 
+* `aertun lineage NODE` is the effect-lineage index: name an agent, one
+  of its runs or sessions, a token, a consent or a person, and see every
+  grant delegated from it and every action taken under any of them,
+  newest first, each guarded call with the snapshot that undoes it.  It
+  is built from what the store already holds: consents and the tokens
+  issued under them, tokens and those exchanged from them, agents and
+  their runs and sessions, and the receipts in the receipt log, each
+  under the grant it names.  So that every receipt names one, the hook
+  and the proxy now receipt a session's calls under agent/session, the
+  agent interface a run's under agent/run (it named the bare run before)
+  and an app's under its token, and the agentgateway witness takes a
+  grant from the gateway's metadata (jwt.jti, say) when it is configured
+  to send one.
+
 * A read of the event store beside a writer no longer fails on the line
   the writer is part way through.  A segment still being appended to may
   end in an unfinished line; it is now left until it is whole, and the

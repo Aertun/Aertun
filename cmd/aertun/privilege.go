@@ -286,6 +286,10 @@ var commandNeeds = map[string]need{
 	// appends them to this deployment's log, records each decision in the
 	// audit log and applies the kill switch.
 	"proxy": {action: auth.ActTune},
+	// The lineage index reads who holds which authority and what each did,
+	// across the audit log, the receipt log and the token store, and writes
+	// nothing: viewing, in the security area, as reading receipts is.
+	"lineage": {action: auth.ActView},
 	// A receipt log signs, in this deployment's name, that a statement was
 	// registered: tune, like a proof signed from the store, and register
 	// asks for it itself. Emitting a receipt or a reconciliation signs with
@@ -826,6 +830,7 @@ var commandAreas = map[string]string{
 	"receipt":  auth.AreaSecurity,
 	"witness":  auth.AreaSecurity,
 	"proxy":    auth.AreaSecurity,
+	"lineage":  auth.AreaSecurity,
 	"hook log": auth.AreaLog,
 	"twin":     auth.AreaSecurity,
 	"forge":    auth.AreaSecurity, "forge verify": auth.AreaLog,

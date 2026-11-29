@@ -95,6 +95,7 @@ Proving AI security work: checked against evidence the AI did not write, then si
   aertun research verify DIR --public-key F   every table held to its digest and the datasheet to its signature
   aertun witness agentgateway --issuer URI --key F --secret-file F [--listen 127.0.0.1:9001] [--backend NAME=URI]... [--allow-unregistered] [--deadline 10m] [--listen-any]   the policy server agentgateway's mcpGuardrails calls: a signed receipt from the gateway's vantage for every tool call, and the kill switch at the gateway
   aertun proxy --policy F --agent NAME --target URI --issuer URI --key F [--allow-unregistered] [--deadline 10m] -- COMMAND [ARG...]   an MCP server over stdio behind a policy: each tool call allowed, redacted, denied or held for approval by the first rule that matches, the decision in the audit log, a signed receipt from the gateway's vantage, and the kill switch
+  aertun lineage [NODE] [--limit 20]   who was given authority by whom, and what was done under it: name an agent, a run or session, a token, a consent or person:WHO, and see every grant delegated from it and every action under any of them, newest first, with what puts each back
   aertun hook claude-code --agent NAME --key F --issuer URI [--mcp SERVER=URL]   a Claude Code hook: the kill switch refuses a disabled agent's tool calls, a snapshot is taken before each call that may change the tree and a person asked only before a one-way door, and every call gets a signed receipt
   aertun hook install --agent NAME --key F --issuer URI [--scope user|project] [--remove]   the hook added to Claude Code's settings for its three events
   aertun hook log [-n 20] | undo [SNAPSHOT] [--dry-run] | explain "COMMAND" | rules   what the agent did and what can be put back; a call put back as it was before; a command classified without running it; every one-way door known
@@ -378,6 +379,8 @@ func main() {
 		err = cmdWitness(root, cmdArgs)
 	case "proxy":
 		err = cmdProxy(root, cmdArgs)
+	case "lineage":
+		err = cmdLineage(root, cmdArgs)
 	case "hook":
 		err = cmdHook(root, cmdArgs)
 	case "backup":

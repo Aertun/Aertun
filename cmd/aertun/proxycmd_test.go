@@ -366,7 +366,7 @@ func TestProxyCarriesWhatThePolicyAllows(t *testing.T) {
 	for i, w := range want {
 		r := got[i]
 		if r.Tool != w.tool || r.Outcome != w.outcome || r.Vantage != "gateway" || r.Actor != "agent-7" ||
-			r.Target != "https://mcp.test/" || !r.HasSeq || r.Seq != uint64(i) {
+			r.Grant != "agent-7/s-1" || r.Target != "https://mcp.test/" || !r.HasSeq || r.Seq != uint64(i) {
 			t.Errorf("receipt %d: %+v, want %s %s", i, r, w.tool, w.outcome)
 		}
 	}

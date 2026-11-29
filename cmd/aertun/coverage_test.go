@@ -247,6 +247,16 @@ var coverage = map[string]surfaces{
 		NoMCP: "it speaks in the gateway's name about agents' calls; an agent " +
 			"able to run it could sign the gateway's account of its own actions",
 	},
+	// The effect-lineage index: grants, what was delegated from them, and
+	// what was done under them.
+	"lineage": {
+		Why: "the agents, receipts and audit screens each show a part of it; " +
+			"the tree across them arrives as a screen with recall, which " +
+			"is what an operator opens it for",
+		NoMCP: "it maps every grant of authority in the deployment and what " +
+			"each holder did; an agent has no need of the map of everyone " +
+			"else's authority, and should not have it",
+	},
 	// An MCP server run behind a policy, over stdio.
 	"proxy": {
 		Why: "it is started by an agent's host in place of the server it " +

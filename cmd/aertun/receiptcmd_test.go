@@ -243,7 +243,7 @@ func TestTheAgentInterfaceReceiptsItsCalls(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	if r.Vantage != "target" || r.Tool != "aertun_read" || r.Target != "https://aertun.test/mcp" ||
-		r.Actor != c.Agent || r.Grant != "nightly-1" || r.Outcome != "ok" {
+		r.Actor != c.Agent || r.Grant != "watcher/nightly-1" || r.Outcome != "ok" {
 		t.Errorf("the interface's receipt: %+v (agent %q)", r, c.Agent)
 	}
 	iface := "https://aertun.test/mcp=" + logKey
