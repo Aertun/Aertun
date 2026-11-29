@@ -603,6 +603,9 @@ runs those calls on the server, newest first. [The example for the
 official filesystem server](integrations/mcp-proxy/filesystem-inverses.json)
 puts back a write, an edit and a move; a directory it made stays, since
 that server has no tool to remove one, and the certificate says so.
+`aertun drill write_file --server "…" --args '{…}'` proves an undo on a
+canary first and signs the result; a recall runs no undo whose last drill
+failed.
 
 **Another vendor's AI verdicts** arrive as a file: JSON lines or CSV with the
 columns `alert`, `verdict`, `at` and optionally `confidence`, `disposition`,

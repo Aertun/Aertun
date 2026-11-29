@@ -252,8 +252,18 @@ func recallJournal(root string) ([]recall.Inverse, map[string]bool, error) {
 		return nil, nil, err
 	}
 	digests, recalled, attempted := map[string]string{}, map[string]*time.Time{}, map[string]bool{}
+	drills := map[string]map[string]string{} // target, tool and spec to the latest drill
 	for _, e := range events {
 		switch e.Action {
+		case "drill.done":
+			if e.Detail["result"] == inverse.DrillNoOp || e.Detail["result"] == inverse.DrillNotDrillable {
+				continue // it proved nothing, so it neither replaces nor stands for a drill that did
+			}
+			d := map[string]string{"at": e.At}
+			for k, v := range e.Detail {
+				d[k] = v
+			}
+			drills[e.Detail["target"]+"\x00"+e.Detail["tool"]+"\x00"+e.Detail["spec_sha256"]] = d
 		case "proxy.inverse":
 			digests[e.Detail["journal"]] = e.Detail["journal_sha256"]
 		case "recall.inverse":
@@ -282,9 +292,32 @@ func recallJournal(root string) ([]recall.Inverse, map[string]bool, error) {
 		for _, st := range e.Undo {
 			v.Steps = append(v.Steps, st.Tool)
 		}
+		v.Drill, v.DrillFailed = drillSays(drills[e.Target+"\x00"+e.Tool+"\x00"+e.Spec], time.Now())
 		out = append(out, v)
 	}
 	return out, attempted, nil
+}
+
+// drillSays is what the latest drill of a tool's spec that proved
+// something says of its undo, and whether it failed.
+func drillSays(d map[string]string, now time.Time) (string, bool) {
+	if d == nil {
+		return "never drilled", false
+	}
+	day := d["at"]
+	if t, err := time.Parse(time.RFC3339Nano, d["at"]); err == nil {
+		day = t.UTC().Format("2006-01-02")
+	}
+	switch d["result"] {
+	case inverse.DrillPass:
+		if t, err := time.Parse(time.RFC3339, d["fresh_until"]); err == nil && now.After(t) {
+			return "drilled " + day + ", past its window", false
+		}
+		return "drilled " + day, false
+	case inverse.DrillFail:
+		return "its last drill, " + day + ", failed", true
+	}
+	return "never drilled", false
 }
 
 // readJournal reads one journal entry, bounded, with the SHA-256 of its

@@ -295,6 +295,11 @@ var commandNeeds = map[string]need{
 	// file and a key the caller names.
 	"recall":        {action: auth.ActRespond},
 	"recall verify": {why: "it checks a certificate against a key the caller names, and opens no store"},
+	// A drill makes calls on a server in this deployment's name and signs
+	// what came of them: tune, as the proxy. Checking an attestation reads
+	// a file and a key the caller names.
+	"drill":        {action: auth.ActTune},
+	"drill verify": {why: "it checks an attestation against a key the caller names, and opens no store"},
 	// A receipt log signs, in this deployment's name, that a statement was
 	// registered: tune, like a proof signed from the store, and register
 	// asks for it itself. Emitting a receipt or a reconciliation signs with
@@ -837,6 +842,7 @@ var commandAreas = map[string]string{
 	"proxy":    auth.AreaSecurity,
 	"lineage":  auth.AreaSecurity,
 	"recall":   auth.AreaSecurity,
+	"drill":    auth.AreaSecurity,
 	"hook log": auth.AreaLog,
 	"twin":     auth.AreaSecurity,
 	"forge":    auth.AreaSecurity, "forge verify": auth.AreaLog,

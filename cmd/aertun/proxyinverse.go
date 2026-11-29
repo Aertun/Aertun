@@ -192,7 +192,8 @@ func (p *mcpProxy) inverseAnswered(key, outcome string, result json.RawMessage) 
 	}
 	e := inverse.Entry{ID: newJournalID(), Target: p.target, Tool: pi.name, Agent: p.agent, Grant: pi.receipt.Grant,
 		At: pi.receipt.At.UTC(), Args: hex.EncodeToString(pi.receipt.Args[:]), Outcome: outcome,
-		Declared: pi.tool.Posture, Residue: pi.tool.Residue, OneShot: pi.tool.OneShot, Why: pi.failed}
+		Declared: pi.tool.Posture, Spec: pi.tool.Digest(), Residue: pi.tool.Residue, OneShot: pi.tool.OneShot,
+		Why: pi.failed}
 	unresolved := false
 	if outcome == "ok" && pi.tool.Posture.Undoable() {
 		if val, err := inverse.ResultValue(result); err == nil {

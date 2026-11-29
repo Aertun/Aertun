@@ -12,6 +12,7 @@ import (
 	"io"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -25,6 +26,9 @@ const maxLine = 64 << 20
 // undo's calls, one at a time. A request the server makes of it is
 // answered "method not found"; it offers nothing.
 type Client struct {
+	// Server is how the server named itself when the session began.
+	Server string
+
 	cmd   *exec.Cmd
 	in    io.WriteCloser
 	lines chan []byte
@@ -53,10 +57,20 @@ func Start(argv, env []string, wait time.Duration) (*Client, error) {
 	}
 	c := &Client{cmd: cmd, in: in, lines: make(chan []byte, 16), errs: make(chan error, 1), wait: wait}
 	go c.read(out)
-	if _, err := c.request("initialize", map[string]any{"protocolVersion": ProtocolVersion, "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "aertun-inverse", "version": "1"}}); err != nil {
+	init, err := c.request("initialize", map[string]any{"protocolVersion": ProtocolVersion, "capabilities": map[string]any{},
+		"clientInfo": map[string]any{"name": "aertun-inverse", "version": "1"}})
+	if err != nil {
 		c.Close()
 		return nil, fmt.Errorf("the server did not initialise: %w", err)
+	}
+	var info struct {
+		ServerInfo struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"serverInfo"`
+	}
+	if json.Unmarshal(init, &info) == nil && info.ServerInfo.Name != "" {
+		c.Server = strings.TrimSpace(info.ServerInfo.Name + " " + info.ServerInfo.Version)
 	}
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"}); err != nil {
 		c.Close()

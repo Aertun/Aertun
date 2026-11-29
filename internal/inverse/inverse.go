@@ -22,6 +22,8 @@
 package inverse
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,9 +73,13 @@ type Tool struct {
 	Degraded Posture   `json:"degraded,omitempty"` // when a capture fails; irreversible if unsaid
 	Capture  []Capture `json:"capture,omitempty"`
 	Undo     []Step    `json:"undo,omitempty"`
-	Residue  string    `json:"residue,omitempty"` // what survives the undo: required when compensable
-	OneShot  bool      `json:"one_shot,omitempty"`
-	Notes    string    `json:"notes,omitempty"`
+	// Observe are the reads a drill compares before the call and after its
+	// undo, when the captures do not show all the call changes (a move
+	// changes two paths); the captures otherwise.
+	Observe []Capture `json:"observe,omitempty"`
+	Residue string    `json:"residue,omitempty"` // what survives the undo: required when compensable
+	OneShot bool      `json:"one_shot,omitempty"`
+	Notes   string    `json:"notes,omitempty"`
 }
 
 // Capture is a read made before the call, named for the undo to use.
@@ -160,6 +166,18 @@ func (t Tool) check(name string) error {
 			}
 		}
 	}
+	seenObserve := map[string]bool{}
+	for _, o := range t.Observe {
+		if !nameRE.MatchString(o.As) || seenObserve[o.As] || !nameRE.MatchString(o.Tool) {
+			return fmt.Errorf("%s: an observe read %q is not a name, is used twice, or names no tool", name, o.As)
+		}
+		seenObserve[o.As] = true
+		for arg, src := range o.Args {
+			if err := checkSource(src, nil, false); err != nil || strings.HasPrefix(src, "capture.") {
+				return fmt.Errorf("%s: observe %s, argument %s: reads only the call's arguments or constants", name, o.As, arg)
+			}
+		}
+	}
 	for i, st := range t.Undo {
 		if !nameRE.MatchString(st.Tool) {
 			return fmt.Errorf("%s: undo step %d names no tool", name, i+1)
@@ -206,6 +224,17 @@ func sortedNames(m map[string]Tool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Digest is the SHA-256 of the tool's spec in its canonical form: what a
+// drill proved, and what a journal entry was undone by.
+func (t Tool) Digest() string {
+	b, err := jcs.Marshal(t)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Values are what a source is read from.

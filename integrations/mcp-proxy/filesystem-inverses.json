@@ -24,6 +24,8 @@
     "move_file": {
       "posture": "reversible",
       "undo": [{"tool": "move_file", "args": {"source": "call.destination", "destination": "call.source"}}],
+      "observe": [{"as": "from", "tool": "read_text_file", "args": {"path": "call.source"}},
+                  {"as": "to", "tool": "read_text_file", "args": {"path": "call.destination"}}],
       "notes": "The server refuses a move onto a file that exists, so a move that succeeded can be moved back exactly."
     },
     "copy_file": {"posture": "irreversible", "notes": "The copy stays: this server has no tool that removes a file."},

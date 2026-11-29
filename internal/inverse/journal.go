@@ -21,6 +21,7 @@ type Entry struct {
 	Args     string    `json:"args_sha256"` // the receipt's digest of the arguments, hex
 	Outcome  string    `json:"outcome"`     // ok or error, as the receipt says
 	Declared Posture   `json:"declared"`    // the spec's posture
+	Spec     string    `json:"spec_sha256"` // the tool's spec, as Tool.Digest names it
 	Posture  Posture   `json:"posture"`     // what this call ended with
 	Undo     []Planned `json:"undo,omitempty"`
 	Why      []string  `json:"why,omitempty"` // why it ended less undoable than declared

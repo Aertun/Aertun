@@ -49,25 +49,24 @@ func vectorKey(t *testing.T, seed byte) *pack.Key {
 // sealed signs a statement payload in a context into a certificate file.
 func sealed(t *testing.T, payload []byte, context string, k *pack.Key) string {
 	t.Helper()
-	env, err := proof.SealIn(payload, context, k)
+	b, err := proof.SealPayload(Format, context, payload, k)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := json.MarshalIndent(envelopeFile{Format: Format, Envelope: *env}, "", "  ")
-	return string(b) + "\n"
+	return string(b)
 }
 
 // statementFor is a statement over predicate with the subject given.
 func statementFor(t *testing.T, node, sum string, predicate []byte) []byte {
 	t.Helper()
-	b, err := json.Marshal(signed{Type: proof.StatementType,
-		Subject:       []subject{{Name: "recall:" + node, Digest: map[string]string{"sha256": sum}}},
-		PredicateType: PredicateType, Predicate: predicate})
+	b, err := proof.StatementFor(PredicateType, "recall:"+node, sum, predicate)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
 }
+
+func digest(predicate []byte) (string, error) { return proof.PredicateDigest(predicate) }
 
 // generateVectors builds every vector from fixed keys and a fixed recall:
 // the session of the plan's demonstration, carried out.
@@ -93,7 +92,10 @@ func generateVectors(t *testing.T) []Vector {
 	sum, _ := digest(predicate)
 	pub := k.PublicKey()
 
-	var file envelopeFile
+	var file struct {
+		Format   string         `json:"format"`
+		Envelope proof.Envelope `json:"envelope"`
+	}
 	json.Unmarshal(good, &file)
 	oneSig := file
 	oneSig.Envelope.Signatures = oneSig.Envelope.Signatures[:1]
@@ -144,7 +146,7 @@ var vectorRefusedFor = map[string]string{
 	"one-signature":    "carries no ML-DSA-65 signature",
 	"changed-action":   "does not verify",
 	"other-context":    "signed by the trusted key",
-	"subject-mismatch": "subject is not the recall",
+	"subject-mismatch": "subject is not the predicate",
 	"unknown-member":   `member "approved"`,
 	"member-case":      `member "Covered"`,
 	"duplicate-member": "twice",

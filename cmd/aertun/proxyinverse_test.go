@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/inverse"
 	"github.com/aertun/aertun/internal/pack"
 	"github.com/aertun/aertun/internal/recall"
@@ -195,5 +197,71 @@ func TestRecallRunsAnMCPCallsUndo(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(files, "a.txt")); err == nil {
 		t.Fatal("an undo already run was run again")
+	}
+}
+
+// A drill proves the undo on a canary server and signs it; a recall says
+// so of each undo it would run, and runs none whose last drill failed.
+func TestADrillIsSignedAndARecallConsultsIt(t *testing.T) {
+	rg := inverseRig(t)
+	rg.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"files.write","arguments":{"path":"a.txt","content":"the agent's"}}}`)
+	rg.next()
+	rg.p.rec.flush()
+	specAt := filepath.Join(t.TempDir(), "inverses.json")
+	os.WriteFile(specAt, []byte(filesInverses), 0o644)
+	key, pub := signingFiles(t)
+	k, _ := pack.LoadKey(key)
+	pack.WritePublicKey(pub, k.PublicKey())
+	asAdmin(t, rg.root)
+	buf := jsonOut(t)
+
+	t.Setenv("PROXY_TEST_SERVER", "1")
+	t.Setenv("PROXY_TEST_FILES", t.TempDir())
+	self, _ := os.Executable()
+	att := filepath.Join(t.TempDir(), "drill.json")
+	if err := cmdDrill(rg.root, []string{"files.write", "--inverses", specAt, "--server", self + " -test.run=^$",
+		"--args", `{"path":"a.txt","content":"drilled"}`, "--key", key, "--issuer", "https://aertun.test", "--out", att}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdDrill("", []string{"verify", att, "--public-key", pub}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(att)
+	pk, _ := pack.LoadPublicKey(pub)
+	a, err := inverse.VerifyDrill(b, pk)
+	if err != nil || a.Result != inverse.DrillPass || a.Server != "fake 1" {
+		t.Fatalf("%+v %v", a, err)
+	}
+	// A canary the call does not change proves nothing, and fails the command.
+	if err := cmdDrill(rg.root, []string{"files.write", "--inverses", specAt, "--server", self + " -test.run=^$",
+		"--args", `{"path":"a.txt","content":"original"}`, "--key", key, "--issuer", "https://aertun.test",
+		"--out", filepath.Join(t.TempDir(), "noop.json")}); err == nil || !strings.Contains(err.Error(), "changed nothing") {
+		t.Fatalf("a no-op drill: %v", err)
+	}
+
+	buf.Reset()
+	if err := cmdRecall(rg.root, []string{"agent-7"}); err != nil {
+		t.Fatal(err)
+	}
+	var plan recall.Plan
+	json.Unmarshal(buf.Bytes(), &plan)
+	if len(plan.Undo) != 1 || !strings.Contains(plan.Actions[0].Why, "drilled ") {
+		t.Fatalf("after a passing drill: %+v", plan)
+	}
+
+	// A drill of the same spec that failed since: the undo is not run.
+	if err := recordE(rg.root, audit.Record{Action: "drill.done", Resource: a.Target, Outcome: audit.Success,
+		Principal: "dana@acme.example", Kind: audit.KindHuman, Detail: map[string]string{"target": a.Target, "tool": a.Tool,
+			"spec_sha256": a.Spec, "result": inverse.DrillFail, "fresh_until": a.FreshUntil.Format(time.RFC3339)}}); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if err := cmdRecall(rg.root, []string{"agent-7"}); err != nil {
+		t.Fatal(err)
+	}
+	plan = recall.Plan{}
+	json.Unmarshal(buf.Bytes(), &plan)
+	if len(plan.Undo) != 0 || plan.Actions[0].Covered || !strings.Contains(plan.Actions[0].Why, "failed") {
+		t.Fatalf("after a failed drill: %+v", plan)
 	}
 }

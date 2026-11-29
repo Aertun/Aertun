@@ -228,6 +228,22 @@ Unreleased
   tried is never tried twice.  The certificate's undo steps gain the kind
   `inverse` (spec/recall/v1).
 
+* `aertun drill TOOL` proves an MCP tool's declared undo on a canary.
+  The server is started from --server with no shell.  The drill reads
+  the state, makes the call with --args, reads again, runs the undo, and
+  reads a third time.  It passes when the last reading is the first,
+  and a call that changed nothing the reads see is a no-op, never a
+  pass.  A spec may name `observe` reads for what its captures do not
+  show (a move changes two paths).  The attestation is a DSSE in-toto
+  statement signed with both halves of a dual key in its own context
+  (spec/drill/v1).  It names the tool's spec by its digest, so a changed
+  spec is undrilled.  It is written to --out and recorded (drill.done).
+  A recall says of each MCP undo whether and when it was drilled, and
+  runs none whose last drill failed: a drill can take an undo away,
+  never grant one.  `aertun drill verify` checks an attestation offline.
+  Drilled live against the official filesystem server 2.4.1: write_file,
+  edit_file and move_file pass.
+
 * A tree snapshot of a repository now keeps git's own state beside the
   files: where HEAD points, every ref and reflog, the index, the
   configuration, and a rebase or merge half done.  A reset, a commit, a

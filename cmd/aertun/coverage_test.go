@@ -256,6 +256,13 @@ var coverage = map[string]surfaces{
 			"authority and roll back their work; a recall is decided about " +
 			"agents, never by one",
 	},
+	// An undo proved on a canary, signed.
+	"drill": {
+		Why: "it is run at the terminal against a canary server, by whoever " +
+			"holds the signing key; a recall shows what each drill found",
+		NoMCP: "an agent able to drill could make calls on any server in " +
+			"this deployment's name and sign what came of them",
+	},
 	// The effect-lineage index: grants, what was delegated from them, and
 	// what was done under them.
 	"lineage": {

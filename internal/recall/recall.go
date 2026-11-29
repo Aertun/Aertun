@@ -28,9 +28,6 @@
 package recall
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -82,11 +79,16 @@ type Inverse struct {
 	Residue  string     `json:"residue,omitempty"`
 	Why      []string   `json:"why,omitempty"`
 	Recalled *time.Time `json:"recalled,omitempty"` // an earlier recall ran its undo
+	// Drill says whether its undo was proved on a canary, and when; a
+	// failed drill keeps the undo from being run (DrillFailed).
+	Drill       string `json:"drill,omitempty"`
+	DrillFailed bool   `json:"drill_failed,omitempty"`
 }
 
 // undoable is whether the entry carries an undo to run.
 func (v Inverse) undoable() bool {
-	return v.Outcome == "ok" && (v.Posture == "reversible" || v.Posture == "compensable") && len(v.Steps) > 0
+	return v.Outcome == "ok" && (v.Posture == "reversible" || v.Posture == "compensable") && len(v.Steps) > 0 &&
+		!v.DrillFailed
 }
 
 // Snap is what the store knows of one snapshot.
@@ -368,6 +370,9 @@ func mcpSide(v Inverse, r restored) (bool, string) {
 	if v.Posture == "compensable" && v.Residue != "" {
 		residue = "; what remains: " + v.Residue
 	}
+	if v.Drill != "" {
+		residue += "; " + v.Drill
+	}
 	switch {
 	case v.Recalled != nil:
 		return true, "undone already, by the recall at " + v.Recalled.UTC().Format(time.RFC3339) + residue
@@ -375,6 +380,8 @@ func mcpSide(v Inverse, r restored) (bool, string) {
 		return true, v.Tool + " changes nothing (declared idempotent)"
 	case v.Outcome != "ok":
 		return false, "it answered with an error, so what it did, if anything, is not known"
+	case v.DrillFailed:
+		return false, "its undo was not run: " + v.Drill
 	case !v.undoable():
 		why := v.Tool + " is declared " + v.Posture
 		if len(v.Why) > 0 {
@@ -459,71 +466,12 @@ func (c *Certificate) Standing() int {
 	return n
 }
 
-type subject struct {
-	Name   string            `json:"name"`
-	Digest map[string]string `json:"digest"`
-}
-
-type statement struct {
-	Type          string      `json:"_type"`
-	Subject       []subject   `json:"subject"`
-	PredicateType string      `json:"predicateType"`
-	Predicate     Certificate `json:"predicate"`
-}
-
-// signed is a statement as it is read back: the predicate kept as the bytes
-// that were signed, since the subject is the digest of exactly those.
-type signed struct {
-	Type          string          `json:"_type"`
-	Subject       []subject       `json:"subject"`
-	PredicateType string          `json:"predicateType"`
-	Predicate     json.RawMessage `json:"predicate"`
-}
-
-type envelopeFile struct {
-	Format   string         `json:"format"`
-	Envelope proof.Envelope `json:"envelope"`
-}
-
-// digest is the SHA-256 of a predicate's RFC 8785 canonical form: the
-// subject's digest, which binds the statement to exactly this recall.
-func digest(predicate []byte) (string, error) {
-	b, err := jcs.Canonicalize(predicate)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
-}
-
 // Seal signs c with both halves of k into a certificate file.
 func Seal(c Certificate, k *pack.Key) ([]byte, error) {
 	c.Format = Format
 	// An empty list is written [], never null: one spelling for each value.
 	c.Subtree, c.Revoke, c.Undo, c.Actions = orEmpty(c.Subtree), orEmpty(c.Revoke), orEmpty(c.Undo), orEmpty(c.Actions)
-	predicate, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	d, err := digest(predicate)
-	if err != nil {
-		return nil, err
-	}
-	payload, err := json.Marshal(statement{Type: proof.StatementType,
-		Subject:       []subject{{Name: "recall:" + c.Node, Digest: map[string]string{"sha256": d}}},
-		PredicateType: PredicateType, Predicate: c})
-	if err != nil {
-		return nil, err
-	}
-	env, err := proof.SealIn(payload, Context, k)
-	if err != nil {
-		return nil, err
-	}
-	b, err := json.MarshalIndent(envelopeFile{Format: Format, Envelope: *env}, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(b, '\n'), nil
+	return proof.SealFile(Format, Context, PredicateType, "recall:"+c.Node, c, k)
 }
 
 func orEmpty[T any](s []T) []T {
@@ -542,37 +490,18 @@ func Verify(b []byte, pub pack.KeyPublic) (*Certificate, error) {
 	if len(b) > MaxCertificate {
 		return nil, fmt.Errorf("a certificate is at most %d bytes", MaxCertificate)
 	}
-	var f envelopeFile
-	if err := jcs.DecodeStrict(b, &f); err != nil {
-		return nil, fmt.Errorf("not a recall certificate: %w", err)
-	}
-	if f.Format != Format {
-		return nil, fmt.Errorf("the file is %q, not %s", f.Format, Format)
-	}
-	payload, err := proof.OpenIn(&f.Envelope, Context, pub)
+	name, raw, err := proof.OpenFile(b, Format, Context, PredicateType, pub)
 	if err != nil {
 		return nil, err
 	}
-	var st signed
-	if err := jcs.DecodeStrict(payload, &st); err != nil {
-		return nil, fmt.Errorf("the statement: %w", err)
-	}
-	if st.Type != proof.StatementType || st.PredicateType != PredicateType {
-		return nil, errors.New("the statement is not a recall certificate")
-	}
 	var c Certificate
-	if err := jcs.DecodeStrict(st.Predicate, &c); err != nil {
+	if err := jcs.DecodeStrict(raw, &c); err != nil {
 		return nil, fmt.Errorf("the certificate: %w", err)
 	}
 	if c.Format != Format {
 		return nil, errors.New("the statement is not a recall certificate")
 	}
-	d, err := digest(st.Predicate)
-	if err != nil {
-		return nil, err
-	}
-	if len(st.Subject) != 1 || st.Subject[0].Name != "recall:"+c.Node || len(st.Subject[0].Digest) != 1 ||
-		st.Subject[0].Digest["sha256"] != d {
+	if name != "recall:"+c.Node {
 		return nil, errors.New("the statement's subject is not the recall it carries")
 	}
 	return &c, nil

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aertun/aertun/internal/pack"
 )
 
 const filesSpec = `{"format":"aertun/inverse/v1","target":"https://files.example/mcp","tools":{
@@ -110,7 +112,8 @@ func filesServer(dir string, in io.Reader, out io.Writer) int {
 		var result any
 		switch m.Method {
 		case "initialize":
-			result = map[string]any{"protocolVersion": ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}}
+			result = map[string]any{"protocolVersion": ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}},
+				"serverInfo": map[string]any{"name": "files-test", "version": "1"}}
 		case "tools/call":
 			// It asks the client something first, as a server may.
 			io.WriteString(out, `{"jsonrpc":"2.0","id":"s1","method":"roots/list"}`+"\n")
@@ -186,5 +189,80 @@ func TestTheShippedFilesystemSpecReads(t *testing.T) {
 		if s.Tools[tool].Posture != want {
 			t.Errorf("%s: %s", tool, s.Tools[tool].Posture)
 		}
+	}
+}
+
+// filesClient is a session with the test's file server over dir.
+func filesClient(t *testing.T, dir string) *Client {
+	t.Helper()
+	self, _ := os.Executable()
+	c, err := Start([]string{self, "-test.run=^$"}, append(os.Environ(), "INVERSE_TEST_DIR="+dir), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+const drillSpec = `{"format":"aertun/inverse/v1","target":"https://files.test/","tools":{
+ "write_file":{"posture":"reversible",
+   "capture":[{"as":"prior","tool":"read_file","args":{"path":"call.path"}}],
+   "undo":[{"tool":"write_file","args":{"path":"call.path","content":"capture.prior.structured.content"}}]},
+ "write_wrong":{"posture":"reversible",
+   "capture":[{"as":"prior","tool":"read_file","args":{"path":"call.path"}}],
+   "undo":[{"tool":"write_file","args":{"path":"call.path","content":"const:\"not what it was\""}}]},
+ "send":{"posture":"irreversible"}}}`
+
+// A drill passes an undo that puts the state back, fails one that does
+// not, calls a canary the call does not change a no-op, and has nothing
+// to prove of an irreversible tool. Its attestation verifies, names the
+// spec it proved, and not under another key.
+func TestADrillProvesAnUndoOnACanary(t *testing.T) {
+	s, err := Parse([]byte(drillSpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "canary.txt"), []byte("canary"), 0o644)
+	c := filesClient(t, dir)
+	if c.Server != "files-test 1" {
+		t.Fatalf("the server named itself %q", c.Server)
+	}
+	r := Drill(c, "write_file", s.Tools["write_file"], map[string]any{"path": "canary.txt", "content": "drilled"})
+	if r.Result != DrillPass || r.StepsRun != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "canary.txt")); string(b) != "canary" {
+		t.Fatalf("the canary is left %q", b)
+	}
+	// write_wrong's call is a write the server knows as write_file: its
+	// spec's undo writes the wrong content back.
+	wrong := s.Tools["write_wrong"]
+	if r := Drill(c, "write_file", wrong, map[string]any{"path": "canary.txt", "content": "drilled"}); r.Result != DrillFail {
+		t.Fatalf("a wrong undo: %+v", r)
+	}
+	os.WriteFile(filepath.Join(dir, "canary.txt"), []byte("canary"), 0o644)
+	if r := Drill(c, "write_file", s.Tools["write_file"], map[string]any{"path": "canary.txt", "content": "canary"}); r.Result != DrillNoOp {
+		t.Fatalf("a canary the call does not change: %+v", r)
+	}
+	if r := Drill(c, "send", s.Tools["send"], nil); r.Result != DrillNotDrillable {
+		t.Fatalf("%+v", r)
+	}
+
+	k, _ := pack.GenerateKey()
+	a := Attestation{At: time.Now().UTC(), FreshUntil: time.Now().Add(720 * time.Hour).UTC(), By: "dana", Issuer: "https://aertun.test",
+		Target: s.Target, Tool: "write_file", Spec: s.Tools["write_file"].Digest(), Posture: Reversible, Server: c.Server,
+		DrillResult: DrillResult{Result: DrillPass, Why: "x", StepsRun: 1}}
+	b, err := SealDrill(a, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := VerifyDrill(b, k.PublicKey())
+	if err != nil || got.Spec != s.Tools["write_file"].Digest() || got.Result != DrillPass {
+		t.Fatalf("%+v %v", got, err)
+	}
+	other, _ := pack.GenerateKey()
+	if _, err := VerifyDrill(b, other.PublicKey()); err == nil {
+		t.Fatal("verified under another key")
 	}
 }
