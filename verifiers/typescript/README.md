@@ -1,7 +1,7 @@
 # aertun_verify (TypeScript)
 
 A verifier for the [Aertun Evidence Protocol, version 1](https://github.com/Aertun/Aertun/blob/main/spec/aep/v1/README.md)
-in one TypeScript file for Node.js 24.7 or later. It depends on nothing:
+in one TypeScript file for Node.js 24.8 or later. It depends on nothing:
 `node:crypto` supplies SHA-256, Ed25519 and ML-DSA-65.
 
 ```bash

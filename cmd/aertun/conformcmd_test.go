@@ -68,19 +68,22 @@ func TestThePythonVerifierConforms(t *testing.T) {
 // TestTheTypeScriptVerifierConforms: the TypeScript verifier in
 // verifiers/typescript decides every vector as the protocol requires and
 // its own tests pass: a third implementation, on Node's own crypto. It
-// needs Node 24 or later, which runs TypeScript as it is and has ML-DSA.
+// needs Node 24.8 or later, which runs TypeScript as it is and has ML-DSA
+// with its signing context.
 func TestTheTypeScriptVerifierConforms(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	ver, err := exec.Command(node, "-p", "process.versions.node.split('.')[0]").Output()
+	ver, err := exec.Command(node, "-p", "process.versions.node.split('.').slice(0, 2).join(' ')").Output()
 	if err != nil {
 		t.Skipf("node does not say its version: %v", err)
 	}
-	var major int
-	if _, err := fmt.Sscan(strings.TrimSpace(string(ver)), &major); err != nil || major < 24 {
-		t.Skipf("node %s is older than 24", strings.TrimSpace(string(ver)))
+	// 24.8 is the first to honour an ML-DSA signing context, which a recall
+	// certificate's signature is made in.
+	var major, minor int
+	if _, err := fmt.Sscan(strings.TrimSpace(string(ver)), &major, &minor); err != nil || major < 24 || major == 24 && minor < 8 {
+		t.Skipf("node %s is older than 24.8", strings.TrimSpace(string(ver)))
 	}
 	if w == nil {
 		w = out.New(false)

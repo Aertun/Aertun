@@ -354,7 +354,7 @@ Once a log is set up, Aertun's own agent interface receipts every call it
 answers. `aertun conform` runs the protocol's [test
 vectors](spec/aep/v1/vectors) against this verifier or any other, among them
 a [second implementation in Python](verifiers/python), standard library only,
-and a [third in TypeScript](verifiers/typescript) for Node 24, which pass every
+and a [third in TypeScript](verifiers/typescript) for Node 24.8, which pass every
 one. Both install with nothing beside them: `pip install aertun-verify`,
 `npm install aertun-verify`.
 [STABILITY.md](STABILITY.md) says what will never change, and

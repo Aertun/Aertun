@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // A verifier for the Aertun Evidence Protocol, version 1, in TypeScript on
-// Node.js 24 or later, with nothing installed: node:crypto supplies SHA-256,
+// Node.js 24.8 or later, with nothing installed: node:crypto supplies SHA-256,
 // Ed25519 and ML-DSA-65, and the rest is written here from spec/aep/v1 —
 // CBOR, COSE_Sign1 (RFC 9052), RFC 9162 inclusion proofs, RFC 8785
 // canonical JSON, the action digest, receipts and reconciliation. It shares
@@ -17,7 +17,7 @@
 // test vectors against it. Only erasable TypeScript syntax is used, so Node
 // runs the file as it is.
 
-import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, sign as cryptoSign, verify as cryptoVerify, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
@@ -767,7 +767,27 @@ function pae(payloadType: string, payload: Uint8Array): Uint8Array {
   return concat([enc(`DSSEv1 ${t.length} `), t, enc(` ${payload.length} `), payload]);
 }
 
+// contextsHonoured: Node before 24.8 ignores an ML-DSA context and checks
+// the signature as if there were none, which would refuse a recall
+// certificate's signature and accept one made in no context at all. So it
+// is tested once, with a key of its own, before any context is relied on.
+let contextsHonoured: boolean | undefined;
+function honoursContexts(): boolean {
+  if (contextsHonoured === undefined) {
+    try {
+      const { publicKey, privateKey } = generateKeyPairSync("ml-dsa-65");
+      const msg = Uint8Array.of(1), context = Uint8Array.of(2);
+      const sig = cryptoSign(null, msg, { key: privateKey, context });
+      contextsHonoured = cryptoVerify(null, msg, { key: publicKey, context }, sig) && !cryptoVerify(null, msg, publicKey, sig);
+    } catch {
+      contextsHonoured = false;
+    }
+  }
+  return contextsHonoured;
+}
+
 function mldsaWithContext(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array, context: Uint8Array): boolean {
+  if (!honoursContexts()) throw new Invalid(`this Node.js (${process.version}) ignores ML-DSA signing contexts; 24.8 or later is required`);
   try {
     const key: KeyObject = createPublicKey({ key: Buffer.from(concat([MLDSA65_SPKI_PREFIX, pub])), format: "der", type: "spki" });
     return cryptoVerify(null, msg, { key, context }, sig);

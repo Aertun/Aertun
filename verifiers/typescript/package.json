@@ -24,7 +24,7 @@
   },
   "files": ["dist/", "NOTICE"],
   "engines": {
-    "node": ">=24.7.0"
+    "node": ">=24.8.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json"
