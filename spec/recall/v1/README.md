@@ -133,18 +133,28 @@ A **revocation** has the members:
 - `done`: a boolean;
 - `detail`: optional, what happened.
 
-An **undo step** has the members:
-- `snapshot`: the snapshot restored;
-- `digest`: the digest the audit log held for its record;
-- `kind`: `tree` or `files`;
-- `root`: the directory it covers;
-- `at`: the instant it puts back;
-- `paths`: optional, an array of the files it restores (`files` only);
+An **undo step** is one of three kinds:
+- `tree` restores a directory from a snapshot taken before the grant's
+  first change in it;
+- `files` restores named files from a snapshot;
+- `inverse` runs the undo declared for one call to an MCP server. The
+  call is named by the proxy's journal entry for it, which holds the undo
+  with its arguments resolved, and the server is reached by the recall.
+
+It has the members:
+- `snapshot`: the snapshot restored, or, for `inverse`, the journal entry;
+- `digest`: the digest the audit log held for that record;
+- `kind`: `tree`, `files` or `inverse`;
+- `root`: the directory it covers, or, for `inverse`, the server, a URI;
+- `at`: the instant it puts back, or, for `inverse`, the call's;
+- `paths`: optional, an array: the files it restores (`files`), or the
+  tools its undo calls, in order (`inverse`);
 - `why`;
-- `done`: a boolean, true only when the step restored everything without
-  a problem;
+- `done`: a boolean, true only when the step restored everything, or ran
+  every call of its undo, without a problem;
 - `before`: optional, the snapshot taken first, which undoes this step;
-- `restored` and `removed`: counts of files;
+- `restored` and `removed`: counts of files, or for `inverse`, of the
+  undo's calls that were run, and zero;
 - `problems`: optional, an array of strings.
 
 An **action** has the members:

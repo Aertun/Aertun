@@ -59,6 +59,36 @@ const (
 const TreeNote = "a tree is restored to before the grant's first change in it, so a change anyone else made there " +
 	"since is reverted too; each tree was snapshotted first, and the snapshot is named, so that can be put back"
 
+// Held is what the deployment holds that can put back what was done: the
+// guarded calls' snapshots, by id, and the proxy's journal of MCP calls
+// with their undo.
+type Held struct {
+	Snaps    map[string]Snap
+	Inverses []Inverse
+}
+
+// Inverse is what recall needs of one journal entry (internal/inverse).
+type Inverse struct {
+	ID       string     `json:"id"`
+	Digest   string     `json:"digest"` // as the audit log holds it
+	Target   string     `json:"target"`
+	Tool     string     `json:"tool"`
+	Grant    string     `json:"grant"`
+	At       time.Time  `json:"at"`
+	Args     string     `json:"args_sha256"`
+	Outcome  string     `json:"outcome"`
+	Posture  string     `json:"posture"`
+	Steps    []string   `json:"steps,omitempty"` // the undo's tools, in order
+	Residue  string     `json:"residue,omitempty"`
+	Why      []string   `json:"why,omitempty"`
+	Recalled *time.Time `json:"recalled,omitempty"` // an earlier recall ran its undo
+}
+
+// undoable is whether the entry carries an undo to run.
+func (v Inverse) undoable() bool {
+	return v.Outcome == "ok" && (v.Posture == "reversible" || v.Posture == "compensable") && len(v.Steps) > 0
+}
+
 // Snap is what the store knows of one snapshot.
 type Snap struct {
 	ID     string    `json:"id"`
@@ -119,9 +149,8 @@ type Plan struct {
 	Actions []Item       `json:"actions"`
 }
 
-// Make plans the recall of n, from the snapshots the store holds for its
-// guarded calls (by id).
-func Make(n *lineage.Node, snaps map[string]Snap) Plan {
+// Make plans the recall of n from what the deployment holds.
+func Make(n *lineage.Node, h Held) Plan {
 	p := Plan{Node: n.ID}
 	lineage.Walk(n, func(m *lineage.Node, _ int) {
 		p.Subtree = append(p.Subtree, m.ID)
@@ -133,23 +162,57 @@ func Make(n *lineage.Node, snaps map[string]Snap) Plan {
 		}
 	})
 	actions, guarded := lineage.Under(n)
-	p.Undo = undoSteps(guarded, snaps)
-	p.Actions = cover(actions, guarded, snaps, restoredBy(p.Undo, func(Undo) bool { return true }))
+	p.Undo = append(undoSteps(guarded, h.Snaps), inverseSteps(actions, h.Inverses)...)
+	p.Actions = cover(actions, guarded, h, restoredBy(p.Undo, func(Undo) bool { return true }))
 	return p
+}
+
+// inverseSteps: each MCP call under the grant whose journal entry carries
+// an undo, newest first, as a sequence of calls is undone.
+func inverseSteps(actions []lineage.Action, inverses []Inverse) []Undo {
+	var out []Undo
+	seen := map[string]bool{}
+	for _, a := range actions { // newest first
+		v, ok := journalFor(a, inverses)
+		if !ok || seen[v.ID] || v.Recalled != nil || !v.undoable() {
+			continue
+		}
+		seen[v.ID] = true
+		out = append(out, Undo{Snapshot: v.ID, Digest: v.Digest, Kind: "inverse", Root: v.Target, At: v.At,
+			Paths: v.Steps, Why: "the undo declared for " + v.Tool + " (" + v.Posture + ")"})
+	}
+	return out
+}
+
+// journalFor is an MCP call's journal entry: the proxy's, for the same
+// grant, tool, arguments and moment as the receipt.
+func journalFor(a lineage.Action, inverses []Inverse) (Inverse, bool) {
+	if a.Vantage != "gateway" || a.Args == "" {
+		return Inverse{}, false
+	}
+	for _, v := range inverses {
+		if v.Grant == a.Grant && v.Tool == a.Tool && v.Args == a.Args && v.At.Equal(a.At) {
+			return v, true
+		}
+	}
+	return Inverse{}, false
 }
 
 // Settle, once the steps are carried out, says again which actions are put
 // back, counting only the steps done, and returns the snapshots whose
 // calls' changes are now put back: those a later recall leaves alone.
-func (p *Plan) Settle(n *lineage.Node, snaps map[string]Snap) []string {
+func (p *Plan) Settle(n *lineage.Node, h Held) []string {
 	actions, guarded := lineage.Under(n)
 	r := restoredBy(p.Undo, func(u Undo) bool { return u.Done })
-	p.Actions = cover(actions, guarded, snaps, r)
+	p.Actions = cover(actions, guarded, h, r)
 	var out []string
 	for _, g := range guarded {
-		if s, ok := snaps[g.Snapshot]; ok && pending(g) && r.holds(s) {
+		if s, ok := h.Snaps[g.Snapshot]; ok && pending(g) && r.holds(s) {
 			out = append(out, s.ID)
 		}
+	}
+	for id := range r.inverses {
+		out = append(out, id)
 	}
 	sort.Strings(out)
 	return out
@@ -215,12 +278,13 @@ func undoSteps(guarded []lineage.Guarded, snaps map[string]Snap) []Undo {
 // restored is what a set of steps puts back: each tree's root, and each
 // file, with the moment it goes back to.
 type restored struct {
-	trees map[string]time.Time
-	files map[string]time.Time
+	trees    map[string]time.Time
+	files    map[string]time.Time
+	inverses map[string]bool // journal entries whose undo ran
 }
 
 func restoredBy(steps []Undo, counts func(Undo) bool) restored {
-	r := restored{trees: map[string]time.Time{}, files: map[string]time.Time{}}
+	r := restored{trees: map[string]time.Time{}, files: map[string]time.Time{}, inverses: map[string]bool{}}
 	for _, u := range steps {
 		if !counts(u) {
 			continue
@@ -232,6 +296,8 @@ func restoredBy(steps []Undo, counts func(Undo) bool) restored {
 			for _, p := range u.Paths {
 				r.files[p] = u.At
 			}
+		case "inverse":
+			r.inverses[u.Snapshot] = true
 		}
 	}
 	return r
@@ -275,17 +341,50 @@ func within(path, root string) bool {
 // stayed on this machine and the snapshot taken before it, holding all it
 // could change, is restored. Anything else is standing exposure: what
 // reached a remote, a registry or a server is not undone by a snapshot.
-func cover(actions []lineage.Action, guarded []lineage.Guarded, snaps map[string]Snap, r restored) []Item {
+func cover(actions []lineage.Action, guarded []lineage.Guarded, h Held, r restored) []Item {
 	var out []Item
 	for _, a := range actions {
 		it := Item{Index: a.Index, At: a.At, Issuer: a.Issuer, Vantage: a.Vantage, Tool: a.Tool, Target: a.Target,
 			Outcome: a.Outcome, Why: "it reached " + a.Target + ": nothing on this machine puts that back"}
-		if a.Vantage == "agent" {
-			it.Covered, it.Why = agentSide(a, guarded, snaps, r)
+		switch {
+		case a.Vantage == "agent":
+			it.Covered, it.Why = agentSide(a, guarded, h.Snaps, r)
+		default:
+			if v, ok := journalFor(a, h.Inverses); ok {
+				it.Covered, it.Why = mcpSide(v, r)
+			}
 		}
 		out = append(out, it)
 	}
 	return out
+}
+
+// mcpSide: an MCP call the proxy journaled is put back when its undo ran,
+// by this recall or an earlier one; a compensable one with its residue
+// said. One declared irreversible, one whose undo could not be prepared,
+// and one that answered with an error stand.
+func mcpSide(v Inverse, r restored) (bool, string) {
+	residue := ""
+	if v.Posture == "compensable" && v.Residue != "" {
+		residue = "; what remains: " + v.Residue
+	}
+	switch {
+	case v.Recalled != nil:
+		return true, "undone already, by the recall at " + v.Recalled.UTC().Format(time.RFC3339) + residue
+	case v.Posture == "idempotent":
+		return true, v.Tool + " changes nothing (declared idempotent)"
+	case v.Outcome != "ok":
+		return false, "it answered with an error, so what it did, if anything, is not known"
+	case !v.undoable():
+		why := v.Tool + " is declared " + v.Posture
+		if len(v.Why) > 0 {
+			why += ": " + strings.Join(v.Why, "; ")
+		}
+		return false, why
+	case r.inverses[v.ID]:
+		return true, "undone by " + strings.Join(v.Steps, ", ") + residue
+	}
+	return false, "the undo declared for " + v.Tool + " was not run"
 }
 
 func agentSide(a lineage.Action, guarded []lineage.Guarded, snaps map[string]Snap, r restored) (bool, string) {

@@ -71,13 +71,14 @@ import (
 	"github.com/aertun/aertun/internal/aep"
 	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/auth"
+	"github.com/aertun/aertun/internal/inverse"
 	"github.com/aertun/aertun/internal/jcs"
 	"github.com/aertun/aertun/internal/receiptlog"
 	"github.com/aertun/aertun/internal/scitt"
 	"github.com/aertun/aertun/internal/toolpolicy"
 )
 
-const proxyUsage = `usage: aertun proxy --policy F --agent NAME --target URI --issuer URI --key F [--allow-unregistered] [--deadline 10m] -- COMMAND [ARG...]`
+const proxyUsage = `usage: aertun proxy --policy F --agent NAME --target URI --issuer URI --key F [--inverses F] [--allow-unregistered] [--deadline 10m] -- COMMAND [ARG...]`
 
 // The JSON-RPC errors the proxy answers with: mcp-gate's two for a
 // policy's refusal, and JSON-RPC's own.
@@ -120,6 +121,7 @@ func cmdProxy(root string, args []string) error {
 	keyAt := fs.String("key", "", "the dual signing key the proxy's receipts are signed with (aertun content keygen makes one)")
 	allowUnregistered := fs.Bool("allow-unregistered", false, "let an agent the registry does not hold act, receipted, instead of refusing it")
 	deadline := fs.Duration("deadline", 10*time.Minute, "how long a call may wait for its response before it is receipted with no outcome")
+	inversesAt := fs.String("inverses", "", "how the server's tools are undone (aertun/inverse/v1): what to capture before a call, and the calls that undo it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -168,6 +170,21 @@ func cmdProxy(root string, args []string) error {
 	if err != nil {
 		return err
 	}
+	var inv *inverse.Spec
+	var invSum [32]byte
+	if *inversesAt != "" {
+		b, err := readPolicy(*inversesAt)
+		if err != nil {
+			return err
+		}
+		if inv, err = inverse.Parse(b); err != nil {
+			return fmt.Errorf("%s: %w", *inversesAt, err)
+		}
+		if inv.Target != *target {
+			return fmt.Errorf("%s is for %s, and this proxy's server is %s", *inversesAt, inv.Target, *target)
+		}
+		invSum = sha256.Sum256(b)
+	}
 	if policy.Default == toolpolicy.Allow {
 		fmt.Fprintf(os.Stderr, "aertun proxy: %s allows by default: a call no rule names goes ahead\n", *policyAt)
 	}
@@ -179,6 +196,9 @@ func cmdProxy(root string, args []string) error {
 		policy: policy, session: toolpolicy.NewSession(), sessionID: hex.EncodeToString(sid[:]),
 		agent: *agent, target: *target, out: proxyStdout,
 		audit: func(r audit.Record) error { return recordE(root, r) },
+	}
+	if inv != nil {
+		p.inverses = newProxyInverses(inv, root)
 	}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Env = serverEnv(os.Environ())
@@ -198,6 +218,9 @@ func cmdProxy(root string, args []string) error {
 	detail := map[string]string{"agent": *agent, "target": *target, "issuer": *issuer, "session": p.sessionID,
 		"policy": policy.Name, "policy_version": policy.Version, "policy_sha256": hex.EncodeToString(sum[:]),
 		"server": filepath.Base(command[0])}
+	if inv != nil {
+		detail["inverses_sha256"] = hex.EncodeToString(invSum[:])
+	}
 	if err := recordE(root, caller.auditRecord("proxy.started", *target, audit.Success, detail)); err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
@@ -286,6 +309,8 @@ type mcpProxy struct {
 	mu      sync.Mutex
 	count   proxyStats
 	waiting map[string]time.Time // requests other than tool calls, by id, until answered
+
+	inverses *proxyInverses // nil without --inverses
 }
 
 type proxyStats struct{ allowed, redacted, denied, held, killed, malformed int }
@@ -397,7 +422,7 @@ func (p *mcpProxy) expects(key string) bool {
 	p.mu.Lock()
 	_, ok := p.waiting[key]
 	p.mu.Unlock()
-	return ok || p.rec.holds(key)
+	return ok || p.rec.holds(key) || p.inverses.own(key)
 }
 
 // await keeps a request other than a tool call until its response, and
@@ -428,6 +453,7 @@ func (p *mcpProxy) answered(key string) bool {
 // request may never be answered.
 func (p *mcpProxy) sweepWaiting() {
 	now := p.rec.now()
+	p.sweepInverses(now)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for k, since := range p.waiting {
@@ -706,8 +732,14 @@ func (p *mcpProxy) call(server io.Writer, line []byte, f map[string]json.RawMess
 			"call is refused: "+err.Error())
 		return nil
 	}
+	sentArgs := args
+	if d.Effect == toolpolicy.Redact {
+		sentArgs = toolpolicy.RedactArgs(args, d.Redact)
+	}
+	p.captureBefore(server, key, tool, sentArgs, r)
 	if err := p.send(server, out); err != nil {
 		p.rec.answer(key, "error")
+		p.inverseAnswered(key, "error", nil)
 		p.reply(rawID, rpcInternal, "aertun: the server can no longer be reached", nil)
 		return err
 	}
@@ -808,6 +840,9 @@ func (p *mcpProxy) fromServer(r io.Reader) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := p.relay(br, proxyMaxResponse)
+		if len(line) > 0 && p.routeCapture(line) {
+			line = nil // the answer to a capture of the proxy's own
+		}
 		if len(line) > 0 {
 			p.observe(line)
 			if werr := p.write(line); werr != nil {
@@ -867,8 +902,11 @@ func (p *mcpProxy) observe(line []byte) {
 	switch {
 	case f["error"] != nil && string(f["error"]) != "null":
 		p.rec.answer(key, "error")
+		p.inverseAnswered(key, "error", nil)
 	case f["result"] != nil:
-		p.rec.answer(key, toolOutcome(f["result"]))
+		outcome := toolOutcome(f["result"])
+		p.rec.answer(key, outcome)
+		p.inverseAnswered(key, outcome, f["result"])
 	}
 }
 

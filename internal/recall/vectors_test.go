@@ -75,14 +75,14 @@ func generateVectors(t *testing.T) []Vector {
 	t.Helper()
 	k, other := vectorKey(t, 0x71), vectorKey(t, 0x73)
 	n, _ := forest().Resolve("watcher")
-	p := Make(n, snaps)
+	p := Make(n, Held{Snaps: snaps})
 	for i := range p.Revoke {
 		p.Revoke[i].Done, p.Revoke[i].Detail = true, "revoked"
 	}
 	for i := range p.Undo {
 		p.Undo[i].Done, p.Undo[i].Before, p.Undo[i].Restored = true, fmt.Sprintf("before-%d", i), 3
 	}
-	p.Settle(n, snaps)
+	p.Settle(n, Held{Snaps: snaps})
 	c := Certificate{Format: Format, At: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC), By: "dana@acme.example",
 		Issuer: "https://aertun.example", Why: "prompt-injected via a poisoned issue", Plan: p, Note: TreeNote}
 	good, err := Seal(c, k)

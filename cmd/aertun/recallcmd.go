@@ -24,9 +24,11 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +37,7 @@ import (
 	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/auth"
 	"github.com/aertun/aertun/internal/guard"
+	"github.com/aertun/aertun/internal/inverse"
 	"github.com/aertun/aertun/internal/lineage"
 	"github.com/aertun/aertun/internal/pack"
 	"github.com/aertun/aertun/internal/recall"
@@ -42,7 +45,7 @@ import (
 )
 
 const recallUsage = `usage:
-  aertun recall NODE [--execute --why "…" --key F --issuer URI --out F]
+  aertun recall NODE [--execute --why "…" --key F --issuer URI --out F] [--server TARGET=COMMAND ...]
   aertun recall verify FILE --public-key F`
 
 func cmdRecall(root string, args []string) error {
@@ -55,6 +58,8 @@ func cmdRecall(root string, args []string) error {
 	keyAt := fs.String("key", "", "the dual signing key the certificate is signed with")
 	issuer := fs.String("issuer", "", "who signs the certificate: this deployment's identifier, a URI")
 	outAt := fs.String("out", "", "where to write the certificate")
+	var serverFlags multiFlag
+	fs.Var(&serverFlags, "server", "TARGET=COMMAND: how to reach an MCP server to run its calls' undo, started with no shell (repeatable)")
 	pos, rest := leadingArgs(args, 1)
 	if err := fs.Parse(rest); err != nil {
 		return err
@@ -68,6 +73,14 @@ func cmdRecall(root string, args []string) error {
 	// what was granted, and puts files back.
 	if err := authorise(root, caller, auth.ActRespond, auth.AreaSecurity); err != nil {
 		return err
+	}
+	servers := map[string][]string{}
+	for _, f := range serverFlags {
+		target, command, ok := strings.Cut(f, "=")
+		if !ok || target == "" || len(strings.Fields(command)) == 0 {
+			return fmt.Errorf("--server %q is not TARGET=COMMAND", f)
+		}
+		servers[target] = strings.Fields(command)
 	}
 	var k *pack.Key
 	if *execute {
@@ -110,7 +123,12 @@ func cmdRecall(root string, args []string) error {
 	if err != nil {
 		return err
 	}
-	plan := recall.Make(n, snaps)
+	invs, attempted, err := recallJournal(root)
+	if err != nil {
+		return err
+	}
+	held := recall.Held{Snaps: snaps, Inverses: invs}
+	plan := recall.Make(n, held)
 	if !*execute {
 		return recallReport(plan, nil)
 	}
@@ -121,12 +139,20 @@ func cmdRecall(root string, args []string) error {
 	if err != nil {
 		return err
 	}
+	clients := map[string]*inverse.Client{}
 	for i := range plan.Undo {
+		if plan.Undo[i].Kind == "inverse" {
+			recallInverse(root, caller, &plan.Undo[i], n.ID, servers, clients, attempted)
+			continue
+		}
 		recallUndo(root, caller, st, &plan.Undo[i], n.ID)
+	}
+	for _, c := range clients {
+		c.Close()
 	}
 	release()
 	// What is put back is what the steps done put back, not the plan.
-	putBack := plan.Settle(n, snaps)
+	putBack := plan.Settle(n, held)
 	// 3. The certificate.
 	cert := recall.Certificate{At: time.Now().UTC(), By: caller.Name, Issuer: *issuer, Why: *why, Plan: plan}
 	for _, u := range plan.Undo {
@@ -215,6 +241,129 @@ func recallSnaps(root string, st *guard.Store, n *lineage.Node) (map[string]reca
 		out[s.ID] = rs
 	}
 	return out, nil
+}
+
+// recallJournal reads the proxy's journal of MCP calls (internal/inverse),
+// each entry with the digest the audit log holds for it and whether an
+// earlier recall ran its undo, and which entries' undo was ever tried.
+func recallJournal(root string) ([]recall.Inverse, map[string]bool, error) {
+	events, err := audit.Read(auditPath(root))
+	if err != nil {
+		return nil, nil, err
+	}
+	digests, recalled, attempted := map[string]string{}, map[string]*time.Time{}, map[string]bool{}
+	for _, e := range events {
+		switch e.Action {
+		case "proxy.inverse":
+			digests[e.Detail["journal"]] = e.Detail["journal_sha256"]
+		case "recall.inverse":
+			attempted[e.Detail["journal"]] = true
+		case "recall.done":
+			if at, err := time.Parse(time.RFC3339Nano, e.At); err == nil {
+				for _, id := range strings.Fields(e.Detail["snapshots"]) {
+					recalled[id] = &at
+				}
+			}
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(journalDir(root), "*.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []recall.Inverse
+	for _, f := range files {
+		e, _, err := readJournal(f)
+		if err != nil {
+			continue // not an entry this reads: nothing to undo by it
+		}
+		v := recall.Inverse{ID: e.ID, Digest: digests[e.ID], Target: e.Target, Tool: e.Tool, Grant: e.Grant, At: e.At,
+			Args: e.Args, Outcome: e.Outcome, Posture: string(e.Posture), Residue: e.Residue, Why: e.Why,
+			Recalled: recalled[e.ID]}
+		for _, st := range e.Undo {
+			v.Steps = append(v.Steps, st.Tool)
+		}
+		out = append(out, v)
+	}
+	return out, attempted, nil
+}
+
+// readJournal reads one journal entry, bounded, with the SHA-256 of its
+// bytes.
+func readJournal(path string) (*inverse.Entry, string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxJournalEntry+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(b) > maxJournalEntry {
+		return nil, "", fmt.Errorf("%s is past %d bytes", path, maxJournalEntry)
+	}
+	var e inverse.Entry
+	if err := json.Unmarshal(b, &e); err != nil {
+		return nil, "", err
+	}
+	if e.ID+".json" != filepath.Base(path) {
+		return nil, "", fmt.Errorf("%s holds entry %q", path, e.ID)
+	}
+	sum := sha256.Sum256(b)
+	return &e, hex.EncodeToString(sum[:]), nil
+}
+
+// maxJournalEntry bounds one journal entry read back.
+const maxJournalEntry = 16 << 20
+
+// recallInverse runs one MCP call's undo: the entry held to the audit
+// log's digest, its server started from --server, each step called in
+// order, and the attempt recorded whatever came of it.
+func recallInverse(root string, caller *Caller, u *recall.Undo, node string, servers map[string][]string,
+	clients map[string]*inverse.Client, attempted map[string]bool) {
+	e, sum, err := readJournal(filepath.Join(journalDir(root), filepath.Base(u.Snapshot)+".json"))
+	switch {
+	case err != nil:
+		u.Problems = append(u.Problems, err.Error())
+		return
+	case u.Digest == "" || sum != u.Digest:
+		u.Problems = append(u.Problems, "the journal entry is not the one the audit log holds, so its undo is not run")
+		return
+	case !e.Undoable():
+		u.Problems = append(u.Problems, "the entry carries no undo to run")
+		return
+	case e.OneShot && attempted[e.ID]:
+		u.Problems = append(u.Problems, "its undo was tried once already and is one-shot: a second try could do it twice")
+		return
+	}
+	argv, ok := servers[e.Target]
+	if !ok {
+		u.Problems = append(u.Problems, "no --server is given for "+e.Target+", so its undo was not run")
+		return
+	}
+	c := clients[e.Target]
+	if c == nil {
+		if c, err = inverse.Start(argv, serverEnv(os.Environ()), 30*time.Second); err != nil {
+			u.Problems = append(u.Problems, err.Error())
+			return
+		}
+		clients[e.Target] = c
+	}
+	ran := 0
+	for _, st := range e.Undo {
+		if _, err := c.CallTool(st.Tool, st.Args); err != nil {
+			u.Problems = append(u.Problems, fmt.Sprintf("%s: %v", st.Tool, err))
+			break
+		}
+		ran++
+	}
+	u.Done = ran == len(e.Undo)
+	u.Restored = ran
+	if rerr := recordE(root, caller.auditRecord("recall.inverse", e.Target, audit.Success, map[string]string{
+		"journal": e.ID, "tool": e.Tool, "done": fmt.Sprint(u.Done), "steps_run": fmt.Sprint(ran),
+		"recall": node})); rerr != nil {
+		u.Problems = append(u.Problems, "not recorded in the audit log: "+rerr.Error())
+	}
 }
 
 // recallRevoke takes back each live grant in the plan: agents by the kill
@@ -385,12 +534,19 @@ func recallReport(plan recall.Plan, cert *recall.Certificate) error {
 	}
 	for _, u := range plan.Undo {
 		what := "the tree at " + u.Root
-		if u.Kind == "files" {
+		switch u.Kind {
+		case "files":
 			what = fmt.Sprint(u.Paths)
+		case "inverse":
+			what = strings.Join(u.Paths, ", ") + " on " + u.Root
 		}
-		w.Human("  put back  %s  %s(%s, snapshot %s)%s\n", what, dim, u.Why, u.Snapshot, reset)
+		record, counts := "snapshot", fmt.Sprintf("%d restored, %d removed%s", u.Restored, u.Removed, beforeNote(u))
+		if u.Kind == "inverse" {
+			record, counts = "journal", fmt.Sprintf("%d of %d call(s) of its undo run", u.Restored, len(u.Paths))
+		}
+		w.Human("  put back  %s  %s(%s, %s %s)%s\n", what, dim, u.Why, record, u.Snapshot, reset)
 		if cert != nil {
-			w.Human("            %d restored, %d removed%s\n", u.Restored, u.Removed, beforeNote(u))
+			w.Human("            %s\n", counts)
 			for _, p := range u.Problems {
 				w.Human("            %s%s%s\n", yellow, p, reset)
 			}

@@ -54,7 +54,7 @@ var snaps = map[string]Snap{
 // kept after the tree's snapshot, is already put back by it.
 func TestThePlanPutsBackTheOldestStateUnderTheGrant(t *testing.T) {
 	n, _ := forest().Resolve("watcher")
-	p := Make(n, snaps)
+	p := Make(n, Held{Snaps: snaps})
 	if len(p.Undo) != 2 || p.Undo[0].Snapshot != "t1" || p.Undo[0].Kind != "tree" ||
 		p.Undo[1].Snapshot != "f0" || p.Undo[1].Paths[0] != "/home/u/.bashrc" {
 		t.Fatalf("%+v", p.Undo)
@@ -82,7 +82,7 @@ func byIndex(p Plan) map[int]Item {
 // gateway saw, a push, and a call nothing was guarded before are standing.
 func TestEveryActionIsCoveredOrStanding(t *testing.T) {
 	n, _ := forest().Resolve("watcher")
-	p := Make(n, snaps)
+	p := Make(n, Held{Snaps: snaps})
 	items := byIndex(p)
 	for _, i := range []int{0, 1, 4} {
 		if !items[i].Covered {
@@ -114,7 +114,7 @@ func TestAnActionIsPairedWithItsOwnCall(t *testing.T) {
 		{At: t0.Add(3 * time.Minute), Agent: "watcher", Session: "s1", Tool: "Bash", Reach: "local", Snapshot: "t2", Kind: "tree", Args: "a-rm"},
 	}
 	n, _ := lineage.Build(recs).Resolve("watcher")
-	if it := byIndex(Make(n, snaps))[0]; it.Covered {
+	if it := byIndex(Make(n, Held{Snaps: snaps}))[0]; it.Covered {
 		t.Fatalf("paired with another call: %+v", it)
 	}
 }
@@ -123,9 +123,9 @@ func TestAnActionIsPairedWithItsOwnCall(t *testing.T) {
 // its actions standing, and its snapshot for a later recall to put back.
 func TestSettleCountsTheStepsDone(t *testing.T) {
 	n, _ := forest().Resolve("watcher")
-	p := Make(n, snaps)
+	p := Make(n, Held{Snaps: snaps})
 	p.Undo[0].Done = true // the tree; the file outside it failed
-	got := p.Settle(n, snaps)
+	got := p.Settle(n, Held{Snaps: snaps})
 	if strings.Join(got, " ") != "f1 t1 t2" {
 		t.Fatalf("put back: %v", got)
 	}
@@ -146,7 +146,7 @@ func TestAnEarlierRecallIsNotRepeated(t *testing.T) {
 		}
 	}
 	n, _ := lineage.Build(recs).Resolve("watcher")
-	p := Make(n, snaps)
+	p := Make(n, Held{Snaps: snaps})
 	if len(p.Undo) != 1 || p.Undo[0].Snapshot != "f0" {
 		t.Fatalf("steps: %+v", p.Undo)
 	}
@@ -161,7 +161,7 @@ func TestACertificateVerifiesAndATamperedOneDoesNot(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, _ := forest().Resolve("watcher")
-	c := Certificate{At: t0, By: "dana@acme.example", Issuer: "https://aertun.test", Why: "prompt-injected", Plan: Make(n, snaps),
+	c := Certificate{At: t0, By: "dana@acme.example", Issuer: "https://aertun.test", Why: "prompt-injected", Plan: Make(n, Held{Snaps: snaps}),
 		Note: TreeNote}
 	b, err := Seal(c, k)
 	if err != nil {
@@ -181,5 +181,53 @@ func TestACertificateVerifiesAndATamperedOneDoesNot(t *testing.T) {
 	}
 	if _, err := Verify([]byte(`{"format":"aertun/recall/v1","envelope":{}}`), k.PublicKey()); err == nil {
 		t.Fatal("an empty envelope verified")
+	}
+}
+
+// An MCP call the proxy journaled is undone by its declared inverse,
+// newest first; a compensable one says what remains; one declared
+// irreversible, or that answered with an error, stands; one an earlier
+// recall undid is not undone again.
+func TestMCPCallsAreUndoneByTheirInverse(t *testing.T) {
+	recs := records()
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	recs.Actions = []lineage.Action{
+		{At: at(10), Vantage: "gateway", Tool: "files.write", Target: "https://files.test/", Actor: "watcher", Grant: "watcher/s1", Args: "w1", Index: 10},
+		{At: at(11), Vantage: "gateway", Tool: "tickets.create", Target: "https://files.test/", Actor: "watcher", Grant: "watcher/s1", Args: "c1", Index: 11},
+		{At: at(12), Vantage: "gateway", Tool: "mail.send", Target: "https://files.test/", Actor: "watcher", Grant: "watcher/s1", Args: "m1", Index: 12},
+		{At: at(13), Vantage: "gateway", Tool: "files.write", Target: "https://files.test/", Actor: "watcher", Grant: "watcher/s1", Args: "w2", Index: 13, Outcome: "error"},
+		{At: at(14), Vantage: "gateway", Tool: "files.write", Target: "https://files.test/", Actor: "watcher", Grant: "watcher/s1", Args: "w3", Index: 14},
+	}
+	earlier := at(60)
+	h := Held{Inverses: []Inverse{
+		{ID: "j1", Digest: "d1", Target: "https://files.test/", Tool: "files.write", Grant: "watcher/s1", At: at(10), Args: "w1", Outcome: "ok", Posture: "reversible", Steps: []string{"files.write"}},
+		{ID: "j2", Digest: "d2", Target: "https://files.test/", Tool: "tickets.create", Grant: "watcher/s1", At: at(11), Args: "c1", Outcome: "ok", Posture: "compensable", Steps: []string{"tickets.close"}, Residue: "the number is used"},
+		{ID: "j3", Target: "https://files.test/", Tool: "mail.send", Grant: "watcher/s1", At: at(12), Args: "m1", Outcome: "ok", Posture: "irreversible"},
+		{ID: "j4", Target: "https://files.test/", Tool: "files.write", Grant: "watcher/s1", At: at(13), Args: "w2", Outcome: "error", Posture: "reversible", Steps: []string{"files.write"}},
+		{ID: "j5", Target: "https://files.test/", Tool: "files.write", Grant: "watcher/s1", At: at(14), Args: "w3", Outcome: "ok", Posture: "reversible", Steps: []string{"files.write"}, Recalled: &earlier},
+	}}
+	n, _ := lineage.Build(recs).Resolve("watcher")
+	p := Make(n, h)
+	var steps []string
+	for _, u := range p.Undo {
+		if u.Kind == "inverse" {
+			steps = append(steps, u.Snapshot)
+		}
+	}
+	if strings.Join(steps, " ") != "j2 j1" {
+		t.Fatalf("the inverse steps, newest first: %v", steps)
+	}
+	items := byIndex(p)
+	if !items[10].Covered || !items[11].Covered || !strings.Contains(items[11].Why, "the number is used") ||
+		items[12].Covered || !strings.Contains(items[12].Why, "irreversible") || items[13].Covered || !items[14].Covered {
+		t.Fatalf("%+v", p.Actions)
+	}
+	// Carried out, with the compensating step failed: that call stands.
+	for i := range p.Undo {
+		p.Undo[i].Done = p.Undo[i].Snapshot == "j1"
+	}
+	done := p.Settle(n, h)
+	if strings.Join(done, " ") != "j1" || byIndex(p)[11].Covered || !byIndex(p)[10].Covered {
+		t.Fatalf("settled: %v %+v", done, p.Actions)
 	}
 }

@@ -1,0 +1,42 @@
+{
+  "format": "aertun/inverse/v1",
+  "target": "https://files.example/",
+  "tools": {
+    "write_file": {
+      "posture": "compensable",
+      "capture": [{"as": "prior", "tool": "read_text_file", "args": {"path": "call.path"}}],
+      "undo": [{"tool": "write_file", "args": {"path": "call.path", "content": "capture.prior.structured.content"}}],
+      "residue": "the file's modification time is now; a file that is not UTF-8 text comes back as the text the server read, not its bytes",
+      "notes": "A file that did not exist cannot be read first, and this server has no tool that removes one, so creating a file is irreversible here."
+    },
+    "edit_file": {
+      "posture": "compensable",
+      "capture": [{"as": "prior", "tool": "read_text_file", "args": {"path": "call.path"}}],
+      "undo": [{"tool": "write_file", "args": {"path": "call.path", "content": "capture.prior.structured.content"}}],
+      "residue": "the file's modification time is now; a file that is not UTF-8 text comes back as the text the server read, not its bytes"
+    },
+    "append_file": {
+      "posture": "compensable",
+      "capture": [{"as": "prior", "tool": "read_text_file", "args": {"path": "call.path"}}],
+      "undo": [{"tool": "write_file", "args": {"path": "call.path", "content": "capture.prior.structured.content"}}],
+      "residue": "the file's modification time is now; a file that is not UTF-8 text comes back as the text the server read, not its bytes"
+    },
+    "move_file": {
+      "posture": "reversible",
+      "undo": [{"tool": "move_file", "args": {"source": "call.destination", "destination": "call.source"}}],
+      "notes": "The server refuses a move onto a file that exists, so a move that succeeded can be moved back exactly."
+    },
+    "copy_file": {"posture": "irreversible", "notes": "The copy stays: this server has no tool that removes a file."},
+    "create_directory": {"posture": "irreversible", "notes": "The directory stays: this server has no tool that removes one."},
+    "read_file": {"posture": "idempotent"},
+    "read_text_file": {"posture": "idempotent"},
+    "read_media_file": {"posture": "idempotent"},
+    "read_multiple_files": {"posture": "idempotent"},
+    "list_directory": {"posture": "idempotent"},
+    "list_directory_with_sizes": {"posture": "idempotent"},
+    "directory_tree": {"posture": "idempotent"},
+    "search_files": {"posture": "idempotent"},
+    "get_file_info": {"posture": "idempotent"},
+    "list_allowed_directories": {"posture": "idempotent"}
+  }
+}

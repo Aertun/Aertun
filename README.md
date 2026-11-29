@@ -596,6 +596,14 @@ agent's MCP settings:
   "--key", "proxy.key", "--", "billing-mcp-server"]}}}
 ```
 
+With `--inverses`, the proxy also keeps what each call's undo needs. The
+spec says, tool by tool, how completely a call can be undone, what to read
+from the server just before it, and the calls that undo it. A recall then
+runs those calls on the server, newest first. [The example for the
+official filesystem server](integrations/mcp-proxy/filesystem-inverses.json)
+puts back a write, an edit and a move; a directory it made stays, since
+that server has no tool to remove one, and the certificate says so.
+
 **Another vendor's AI verdicts** arrive as a file: JSON lines or CSV with the
 columns `alert`, `verdict`, `at` and optionally `confidence`, `disposition`,
 `disposition_at`, `source`. A file carrying any other column, such as the

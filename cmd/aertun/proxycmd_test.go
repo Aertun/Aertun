@@ -32,6 +32,7 @@ const proxyTestPolicy = `{
   "name": "proxy-test", "version": "1", "default_effect": "deny",
   "rules": [
     {"id": "reads", "effect": "allow", "tools": ["*.read", "slow"]},
+    {"id": "files", "effect": "allow", "tools": "files.write"},
     {"id": "refunds", "effect": "allow", "tools": "billing.refund",
      "when": {"field": "amount", "op": "lt", "value": 500},
      "budget": {"key": "rt", "field": "amount", "limit": 600}},
@@ -50,6 +51,7 @@ const proxyTestPolicy = `{
 // fail.read, nothing at all for slow or for the method hang, and for
 // env.read whether it can see any of Aertun's own variables.
 func fakeMCPServer(in io.Reader, out io.Writer) int {
+	files := map[string]string{"a.txt": "original"} // files.read and files.write
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 0, 64<<10), 32<<20)
 	for sc.Scan() {
@@ -57,7 +59,8 @@ func fakeMCPServer(in io.Reader, out io.Writer) int {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params struct {
-				Name string `json:"name"`
+				Name string         `json:"name"`
+				Args map[string]any `json:"arguments"`
 			} `json:"params"`
 		}
 		if json.Unmarshal(sc.Bytes(), &m) != nil || m.ID == nil {
@@ -73,6 +76,22 @@ func fakeMCPServer(in io.Reader, out io.Writer) int {
 			result = `{}`
 		case m.Params.Name == "slow":
 			continue
+		case m.Params.Name == "files.read":
+			path, _ := m.Params.Args["path"].(string)
+			content, ok := files[path]
+			b, _ := json.Marshal(map[string]any{"content": content})
+			result = `{"structuredContent":` + string(b) + `}`
+			if !ok {
+				result = `{"content":[{"type":"text","text":"no such file"}],"isError":true}`
+			}
+		case m.Params.Name == "files.write":
+			path, _ := m.Params.Args["path"].(string)
+			files[path], _ = m.Params.Args["content"].(string)
+			if dir := os.Getenv("PROXY_TEST_FILES"); dir != "" {
+				// Started as a process, it writes where its test can look.
+				os.WriteFile(filepath.Join(dir, filepath.Base(path)), []byte(files[path]), 0o644)
+			}
+			result = `{"content":[{"type":"text","text":"written"}]}`
 		case m.Params.Name == "fail.read":
 			result = `{"content":[{"type":"text","text":"it failed"}],"isError":true}`
 		case m.Params.Name == "env.read":
@@ -114,7 +133,7 @@ func newProxyRig(t *testing.T) *proxyRig { return newProxyRigFor(t, "agent-7", f
 
 // newProxyRigFor carries the calls of the agent named, the registry
 // holding agent-7 alone.
-func newProxyRigFor(t *testing.T, agent string, allowUnregistered bool) *proxyRig {
+func newProxyRigFor(t *testing.T, agent string, allowUnregistered bool, setup ...func(*mcpProxy)) *proxyRig {
 	t.Helper()
 	root, parties := receiptSite(t)
 	register(t, root, "agent-7", "aertun_read")
@@ -151,6 +170,9 @@ func newProxyRigFor(t *testing.T, agent string, allowUnregistered bool) *proxyRi
 		policy: policy, session: toolpolicy.NewSession(), sessionID: "s-1",
 		agent: agent, target: "https://mcp.test/", out: clientW,
 		audit: func(r audit.Record) error { return recordE(root, r) },
+	}
+	for _, f := range setup {
+		f(rg.p)
 	}
 	// The server: what it reads is kept, then answered.
 	serverExit := make(chan struct{})

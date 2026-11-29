@@ -206,6 +206,28 @@ Unreleased
   every path they name is inside the project; they were "not recognised"
   before, though each path was already checked.
 
+* An MCP call can now be undone by its declared inverse.  A spec for a
+  server (`aertun/inverse/v1`, read strictly) says for each tool how
+  completely it can be undone (unknown, irreversible, compensable,
+  reversible or idempotent, as revoco ranks them), what to read before a
+  call so that it can be, and the calls that undo it, their arguments
+  taken from the call, its result, those reads, or constants.  Given one
+  (`--inverses`), the proxy makes the reads just before it forwards the
+  call, as tool calls of its own under request ids no agent may use, and
+  keeps their answers from the agent; when the call answers it resolves
+  the undo and keeps it in a journal entry, 0600 in the store and never
+  exported, its digest in the audit log (proxy.inverse).  A read that
+  fails, or an undo that cannot be resolved, leaves the call with the
+  spec's degraded posture, and the entry says why.  A compensable tool
+  must name its residue, what its undo cannot put back.  `aertun recall`
+  pairs each of the proxy's receipts with its entry and runs the undo,
+  newest first, on the server named by `--server TARGET=COMMAND`, started
+  with no shell; without one the undo is planned and the certificate says
+  it was not run.  An entry is held to the audit log's digest, an undo
+  once run is not run again by a later recall, and a one-shot undo once
+  tried is never tried twice.  The certificate's undo steps gain the kind
+  `inverse` (spec/recall/v1).
+
 * A tree snapshot of a repository now keeps git's own state beside the
   files: where HEAD points, every ref and reflog, the index, the
   configuration, and a rebase or merge half done.  A reset, a commit, a
