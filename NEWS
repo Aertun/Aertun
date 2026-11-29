@@ -228,6 +228,16 @@ Unreleased
   tried is never tried twice.  The certificate's undo steps gain the kind
   `inverse` (spec/recall/v1).
 
+* The reversibility registry, v0: `aertun inverses index DIR` signs an
+  index of every inverse spec, drill attestation and policy under DIR,
+  each by its path, kind and SHA-256 (a sealed file in its own context,
+  `aertun/registry/v1`); `verify` checks an index against the registry's
+  key and, with --dir, holds each file to it; `install` copies the files
+  of a verified index into the store (inverse/registry), each the file
+  the registry signed and read as the kind it says, or nothing at all.
+  The inverse spec format and the index are written down in
+  spec/inverse/v1.
+
 * An irreversibility budget.  A policy rule can name the postures it is
   for (`"postures": ["irreversible", "unknown"]`), the proxy passing each
   call's posture as the server's inverse spec declares it, or unknown

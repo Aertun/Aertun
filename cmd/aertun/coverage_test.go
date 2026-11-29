@@ -256,6 +256,13 @@ var coverage = map[string]surfaces{
 			"authority and roll back their work; a recall is decided about " +
 			"agents, never by one",
 	},
+	// The reversibility registry: specs, drills and policies, signed.
+	"inverses": {
+		Why: "it is publishing and installing at the terminal, by whoever holds " +
+			"the registry's key or tunes the deployment; the proxy uses what it installs",
+		NoMCP: "an agent able to install specs could decide how its own calls are " +
+			"undone, and which of them a budget counts",
+	},
 	// How long a grant's effects stay recoverable.
 	"horizon": {
 		Why: "it reads what lineage and recall read, at the terminal of the " +

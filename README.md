@@ -608,7 +608,9 @@ canary first and signs the result; a recall runs no undo whose last drill
 failed. A policy rule can hold calls by their declared posture: three
 one-way calls a session, say, then a person decides (`"postures"`, with a
 budget that counts). `aertun horizon NODE` says how long a recall can still
-put everything back.
+put everything back. Specs, drill attestations and policies are shared as
+a signed registry (`aertun inverses index | verify | install`,
+[spec/inverse/v1](spec/inverse/v1)).
 
 **Another vendor's AI verdicts** arrive as a file: JSON lines or CSV with the
 columns `alert`, `verdict`, `at` and optionally `confidence`, `disposition`,

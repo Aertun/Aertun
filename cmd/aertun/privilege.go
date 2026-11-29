@@ -302,6 +302,13 @@ var commandNeeds = map[string]need{
 	"drill verify": {why: "it checks an attestation against a key the caller names, and opens no store"},
 	// The horizon reads what lineage and recall read, and changes nothing.
 	"horizon": {action: auth.ActView},
+	// The registry: indexing signs in a registry's name what deployments
+	// undo by, and installing changes how calls are undone and held, so
+	// both tune; checking an index reads files and a key the caller names.
+	"inverses":         {action: auth.ActTune},
+	"inverses index":   {action: auth.ActTune},
+	"inverses install": {action: auth.ActTune},
+	"inverses verify":  {why: "it checks an index against a key the caller names, and opens no store"},
 	// A receipt log signs, in this deployment's name, that a statement was
 	// registered: tune, like a proof signed from the store, and register
 	// asks for it itself. Emitting a receipt or a reconciliation signs with
@@ -846,6 +853,7 @@ var commandAreas = map[string]string{
 	"recall":   auth.AreaSecurity,
 	"drill":    auth.AreaSecurity,
 	"horizon":  auth.AreaSecurity,
+	"inverses": auth.AreaSecurity,
 	"hook log": auth.AreaLog,
 	"twin":     auth.AreaSecurity,
 	"forge":    auth.AreaSecurity, "forge verify": auth.AreaLog,
