@@ -247,6 +247,17 @@ var coverage = map[string]surfaces{
 		NoMCP: "it speaks in the gateway's name about agents' calls; an agent " +
 			"able to run it could sign the gateway's account of its own actions",
 	},
+	// An MCP server run behind a policy, over stdio.
+	"proxy": {
+		Why: "it is started by an agent's host in place of the server it " +
+			"carries, and speaks MCP to that host, not to a person; its " +
+			"decisions are in the audit log, its receipts on the receipt and " +
+			"reconciliation screens, and the kill switch it applies is on the " +
+			"agents board",
+		NoMCP: "it starts a program the caller names and speaks for an agent " +
+			"in its own receipts; an agent able to run it could carry its own " +
+			"calls past the policy meant to hold them",
+	},
 	// The dataset a paper is drawn from, de-identified and signed.
 	"research": {
 		Why: "a dataset is a directory handed to a researcher and read with " +

@@ -68,7 +68,51 @@ Unreleased
   Tested against agentgateway v1.7.0's release binary: a call that
   worked, one that failed and a disabled agent's call each got its
   receipt (ok, error, refused), and those receipts reconciled with an
-  agent's own, which disagreed once the agent left one call out.
+  agent's own, which disagreed once the agent left one call out.  It
+  finds a call's tool by its exact member name, as the gateway and the
+  server do: Go's decoder would also match "NAME", and an agent sending
+  both could have had the gateway's receipt name another tool than the
+  one that ran.
+
+* `aertun proxy` runs an MCP server that speaks over stdio behind a
+  policy.  The agent's host starts the proxy where it started the server,
+  and the proxy starts the server; every tools/call meets the kill
+  switch, then the policy, then the audit log, before the server sees it.
+  The policy is mcp-gate's model, ported (internal/toolpolicy): rules in
+  order, the first that matches deciding, else the default, each matching
+  on tool and agent globs, a condition over the arguments with no code in
+  it, a budget counted across the session and a heuristic threat score,
+  and each allowing, denying (JSON-RPC error -32001), holding for
+  approval (-32002), or masking named fields and forwarding the rest.  It
+  is JSON, read strictly: an unknown or misspelt member, two members of
+  one name and an empty list are refused, so a rule written for one tool
+  never matches every tool.  Two ways past a budget in the original are
+  closed: a negative amount no longer lowers the running total, and "nan"
+  no longer makes it NaN.  Each call gets a receipt from the gateway's
+  vantage with its outcome, a redacted call for what the server got, and
+  each decision is in the audit log with the digest of the arguments
+  asked for and of those sent; a call whose decision cannot be recorded is
+  refused.  What reaches the server is what the proxy read: a message
+  with two members of one name, invalid UTF-8 or a batch is refused, and
+  so is one with two members whose names differ only in case, at any
+  depth, or with a protocol member spelt in another case, because a
+  server written in Go matches names whatever their case and would run
+  another call than the one examined; a policy's fields are found whatever
+  their case for the same reason.  A request may not reuse the id of one
+  still waiting, so a response is credited to the call it answers.
+  Refusals are receipted and recorded within a rate per agent.  A server
+  that closes its output and goes on running is ended (SIGTERM, then
+  SIGKILL), and an agent that goes away leaves the proxy to receipt what
+  was waiting and record the stop.  The server does not inherit Aertun's
+  own environment variables.  Only tools/call is governed: resources/read
+  and the rest pass unexamined.  The example policy, in
+  integrations/mcp-proxy, decides mcp-gate's twenty labelled samples as
+  mcp-gate does, and where mcp-gate's Python reads Unicode digits, true
+  as 1, or any value as text for a pattern, so does the port.
+
+* Aertun's global flags (--json, --root, --token) are no longer taken from
+  after a "--": what follows it is another program's command line, and
+  `aertun proxy -- SERVER --token X` passed X to Aertun, not the server.
 
 * `aertun research export` writes the dataset a paper's figures are drawn
   from, so that every figure traces back to a signed file.  It holds

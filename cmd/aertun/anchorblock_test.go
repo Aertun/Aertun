@@ -21,6 +21,10 @@ import (
 var restoreWork func()
 
 func TestMain(m *testing.M) {
+	// The proxy's tests start this binary as the MCP server it carries.
+	if os.Getenv("PROXY_TEST_SERVER") == "1" {
+		os.Exit(fakeMCPServer(os.Stdin, os.Stdout))
+	}
 	restoreWork = anchor.EasyWorkForTesting()
 	code := m.Run()
 	restoreWork()

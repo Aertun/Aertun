@@ -29,7 +29,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -53,14 +52,6 @@ const (
 	witnessActorKey  = "actor"
 	witnessSecretKey = "aertun_secret"
 	witnessCallKey   = "aertun_call"
-)
-
-// Bounds on what one gateway, or whatever reaches the port, can make the
-// witness hold or write.
-const (
-	witnessMaxPending   = 10000
-	witnessRefusalBurst = 30 // refusal receipts per caller per minute
-	witnessQueue        = 1024
 )
 
 func cmdWitness(root string, args []string) error {
@@ -233,96 +224,28 @@ func loopback(addr string) (bool, error) {
 
 // agwWitness is the policy agentgateway calls.
 type agwWitness struct {
-	root, dir, issuer string
-	secret            []byte
-	log               *receiptlog.Log
-	signer            cose.Signer
-	backends          map[string]string
-	allowUnregistered bool
-	deadline          time.Duration
-	maxPending        int
-	refusalBurst      int
-	now               func() time.Time
-
-	mu       sync.Mutex
-	pending  map[string]agwCall
-	refusals map[string][]time.Time
-	stopping bool
-	count    agwStats
-
-	// One writer, in order: the gateway is answered at once, and the
-	// receipts are numbered in the order they were made.
-	queue   chan agwIssue
-	written sync.WaitGroup
-	writer  sync.WaitGroup
+	*gatewayRecorder
+	secret    []byte
+	backends  map[string]string
+	strangers int // calls without the gateway's secret, under mu
 }
 
-// agwCall is a call the gateway passed, waiting for its response.
-type agwCall struct {
-	receipt aep.Receipt
-	since   time.Time
+type agwStats struct {
+	recorderStats
+	strangers int
 }
-
-// agwIssue is one receipt to write, and the count it goes to.
-type agwIssue struct {
-	receipt aep.Receipt
-	at      time.Time
-	tally   *int
-}
-
-type agwStats struct{ receipted, refused, unanswered, failed, quiet, strangers int }
 
 func newAgwWitness(root, dir string, l *receiptlog.Log, signer cose.Signer, issuer string, secret []byte,
 	backends map[string]string, allowUnregistered bool, deadline time.Duration) *agwWitness {
-	wt := &agwWitness{root: root, dir: dir, log: l, signer: signer, issuer: issuer, secret: secret,
-		backends: backends, allowUnregistered: allowUnregistered, deadline: deadline,
-		maxPending: witnessMaxPending, refusalBurst: witnessRefusalBurst, now: time.Now,
-		pending: map[string]agwCall{}, refusals: map[string][]time.Time{},
-		queue: make(chan agwIssue, witnessQueue)}
-	wt.writer.Add(1)
-	go wt.write()
-	return wt
+	return &agwWitness{gatewayRecorder: newGatewayRecorder("witness", root, dir, l, signer, issuer,
+		allowUnregistered, deadline), secret: secret, backends: backends}
 }
 
 func (wt *agwWitness) stats() agwStats {
+	r := wt.gatewayRecorder.stats()
 	wt.mu.Lock()
 	defer wt.mu.Unlock()
-	return wt.count
-}
-
-// issue hands one receipt to the writer.
-func (wt *agwWitness) issue(r aep.Receipt, at time.Time, tally *int) {
-	wt.written.Add(1)
-	wt.queue <- agwIssue{receipt: r, at: at, tally: tally}
-}
-
-// write is the writer: it numbers, signs and appends each receipt, and
-// counts it, or counts and reports that it could not be written. A witness
-// that stays silent about its own failure is not one.
-func (wt *agwWitness) write() {
-	defer wt.writer.Done()
-	for job := range wt.queue {
-		err := issueReceipt(wt.dir, wt.log, wt.signer, wt.issuer, job.receipt, job.at)
-		wt.mu.Lock()
-		if err != nil {
-			wt.count.failed++
-			fmt.Fprintf(os.Stderr, "aertun witness: the receipt for %q on %q could not be written: %v\n",
-				job.receipt.Tool, job.receipt.Target, err)
-		} else {
-			*job.tally++
-		}
-		wt.mu.Unlock()
-		wt.written.Done()
-	}
-}
-
-// flush waits until every receipt handed to the writer is written.
-func (wt *agwWitness) flush() { wt.written.Wait() }
-
-// close stops the writer once what it holds is written.
-func (wt *agwWitness) close() {
-	close(wt.queue)
-	wt.writer.Wait()
+	return agwStats{recorderStats: r, strangers: wt.strangers}
 }
 
 // fromGateway reports whether the call carries the gateway's secret.
@@ -343,52 +266,17 @@ func (wt *agwWitness) target(names []string) string {
 	return "urn:agentgateway:backend:" + names[0]
 }
 
-// refusal is the kill switch at the gateway. A caller the gateway did not
-// name is refused whatever the flags say: a receipt with no actor holds
-// nobody to anything.
-func (wt *agwWitness) refusal(actor string) string {
-	if actor == "" {
-		return "aertun: the gateway did not say who is calling, so the call is refused " +
-			"(map an identity into the processor's metadata as " + witnessActorKey + ")"
-	}
-	return agentRefusal(wt.root, actor, wt.allowUnregistered)
-}
-
-// refuse answers a call with a denial and, within the caller's rate,
-// receipts the refusal: a refused agent retrying in a loop must not fill
-// the log every party writes to.
+// refuse answers a call with a denial and receipts the refusal, within
+// the caller's rate.
 func (wt *agwWitness) refuse(r aep.Receipt, code extmcp.Code, why string) *extmcp.RequestResult {
-	now := wt.now()
-	wt.mu.Lock()
-	recent := wt.refusals[r.Actor][:0]
-	for _, t := range wt.refusals[r.Actor] {
-		if now.Sub(t) < time.Minute {
-			recent = append(recent, t)
-		}
-	}
-	receipt := len(recent) < wt.refusalBurst
-	if receipt {
-		recent = append(recent, now)
-	} else {
-		wt.count.quiet++
-	}
-	if len(recent) == 0 {
-		delete(wt.refusals, r.Actor)
-	} else {
-		wt.refusals[r.Actor] = recent
-	}
-	wt.mu.Unlock()
-	if receipt {
-		r.Outcome = "refused"
-		wt.issue(r, now, &wt.count.refused)
-	}
+	wt.receiptRefusal(r)
 	return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: code, Reason: why}}
 }
 
 func (wt *agwWitness) CheckRequest(_ context.Context, req *extmcp.Request) (*extmcp.RequestResult, error) {
 	if !wt.fromGateway(req.Metadata) {
 		wt.mu.Lock()
-		wt.count.strangers++
+		wt.strangers++
 		wt.mu.Unlock()
 		return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: extmcp.PermissionDenied,
 			Reason: "aertun: this witness answers its own gateway, which sends its secret"}}, nil
@@ -396,26 +284,31 @@ func (wt *agwWitness) CheckRequest(_ context.Context, req *extmcp.Request) (*ext
 	if req.Method != "tools/call" {
 		return &extmcp.RequestResult{}, nil
 	}
-	var p struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+	// Two members whose names differ only in case, or name and arguments
+	// spelt in another case, would let a server written in Go run another
+	// call than the one this receipts (see internal/toolpolicy/names.go).
+	if err := sameNamesAsAServer(req.Params); err != nil {
+		return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: extmcp.Invalid, Reason: "aertun: " + err.Error()}}, nil
 	}
-	if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
+	params, ok := exactFields(req.Params)
+	var name string
+	if !ok || json.Unmarshal(params["name"], &name) != nil || name == "" {
 		return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: extmcp.Invalid,
 			Reason: "aertun: the call names no tool"}}, nil
 	}
-	if len(p.Arguments) > aep.MaxArgs {
+	arguments := params["arguments"]
+	if len(arguments) > aep.MaxArgs {
 		return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: extmcp.Invalid,
 			Reason: fmt.Sprintf("aertun: the arguments are over %d bytes, more than a receipt here digests, "+
 				"so the call cannot be witnessed and is refused", aep.MaxArgs)}}, nil
 	}
-	args, err := aep.ArgsDigest(p.Arguments)
+	args, err := aep.ArgsDigest(arguments)
 	if err != nil {
 		return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: extmcp.Invalid, Reason: "aertun: " + err.Error()}}, nil
 	}
 	actor, _ := req.Metadata[witnessActorKey].(string)
 	now := wt.now()
-	r := aep.Receipt{Action: aep.Action{Target: wt.target(req.ServiceNames), Tool: p.Name, Args: args},
+	r := aep.Receipt{Action: aep.Action{Target: wt.target(req.ServiceNames), Tool: name, Args: args},
 		Vantage: "gateway", At: now, Actor: actor}
 	// What cannot be receipted is refused before it reaches the server,
 	// not discovered after: a call the gateway passed is one it witnessed.
@@ -423,18 +316,15 @@ func (wt *agwWitness) CheckRequest(_ context.Context, req *extmcp.Request) (*ext
 		return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: extmcp.Invalid,
 			Reason: "aertun: the call cannot be witnessed: " + err.Error()}}, nil
 	}
-	if why := wt.refusal(actor); why != "" {
+	if why := wt.refusal(actor, "aertun: the gateway did not say who is calling, so the call is refused "+
+		"(map an identity into the processor's metadata as "+witnessActorKey+")"); why != "" {
 		return wt.refuse(r, extmcp.PermissionDenied, why), nil
 	}
 	var id [16]byte
 	rand.Read(id[:])
 	call := hex.EncodeToString(id[:])
-	wt.mu.Lock()
-	full, stopping := len(wt.pending) >= wt.maxPending, wt.stopping
-	if !full && !stopping {
-		wt.pending[call] = agwCall{receipt: r, since: now}
-	}
-	wt.mu.Unlock()
+	// A random token is never already held.
+	stopping, full, _ := wt.hold(call, r)
 	if stopping {
 		return &extmcp.RequestResult{Deny: &extmcp.Denial{Code: extmcp.ResourceExhaust,
 			Reason: "aertun: the witness is stopping"}}, nil
@@ -451,48 +341,12 @@ func (wt *agwWitness) CheckResponse(_ context.Context, resp *extmcp.Response) (*
 		return &extmcp.ResponseResult{}, nil
 	}
 	call, _ := resp.Metadata[witnessCallKey].(string)
-	wt.mu.Lock()
-	c, ok := wt.pending[call]
-	delete(wt.pending, call)
-	wt.mu.Unlock()
-	if !ok {
-		// Not a call this witness passed, or one already receipted when
-		// its deadline ran out: the response goes on, and says nothing new.
-		return &extmcp.ResponseResult{}, nil
-	}
-	var result struct {
-		IsError bool `json:"isError"`
-	}
-	json.Unmarshal(resp.Result, &result)
-	c.receipt.Outcome = "ok"
-	if result.IsError {
-		c.receipt.Outcome = "error"
-	}
 	// The call has run, and its response is never refused here: that would
 	// hide the result without undoing anything. The receipt is written
-	// after the answer, by the writer.
-	wt.issue(c.receipt, wt.now(), &wt.count.receipted)
+	// after the answer, by the writer. A call this witness never passed,
+	// or one already receipted when its deadline ran out, says nothing new.
+	wt.answer(call, toolOutcome(resp.Result))
 	return &extmcp.ResponseResult{}, nil
-}
-
-// sweep receipts every call whose response has not come by the deadline,
-// or every call when all is true, with no outcome: an upstream error skips
-// the response, and so does a call still running, and the witness cannot
-// tell which.
-func (wt *agwWitness) sweep(all bool) {
-	now := wt.now()
-	var due []agwCall
-	wt.mu.Lock()
-	for id, c := range wt.pending {
-		if all || now.Sub(c.since) >= wt.deadline {
-			due = append(due, c)
-			delete(wt.pending, id)
-		}
-	}
-	wt.mu.Unlock()
-	for _, c := range due {
-		wt.issue(c.receipt, now, &wt.count.unanswered)
-	}
 }
 
 // serve answers agentgateway on ln until ctx ends, sweeping as it goes.
@@ -516,9 +370,7 @@ loop:
 			wt.sweep(false)
 		}
 	}
-	wt.mu.Lock()
-	wt.stopping = true
-	wt.mu.Unlock()
+	wt.stop()
 	shut, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if serr := srv.Shutdown(shut); serr != nil {

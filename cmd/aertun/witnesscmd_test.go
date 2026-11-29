@@ -282,7 +282,7 @@ func TestTheWitnessAnswersOnlyItsGatewayAndWithinBounds(t *testing.T) {
 			t.Errorf("%s: %+v %v", name, res, err)
 		}
 	}
-	wt.maxPending = witnessMaxPending
+	wt.maxPending = recorderMaxPending
 	next := call(t, c, "agent-7", "read_file", `{}`, `{"content":[]}`)
 	if next.Deny != nil {
 		t.Fatal(next.Deny.Reason)
@@ -392,5 +392,27 @@ func TestTheWitnessListensOnLoopbackAndKeepsItsSecret(t *testing.T) {
 	os.WriteFile(short, []byte("abc\n"), 0o600)
 	if _, _, err := witnessSecret(short); err == nil {
 		t.Error("a three-character secret was taken")
+	}
+}
+
+// A call a server written in Go could read as another is refused, not
+// receipted as the one read here: two members whose names differ only in
+// case, or name spelt in another case.
+func TestTheWitnessRefusesWhatAServerCouldReadOtherwise(t *testing.T) {
+	_, _, _, _, c, _ := witnessSite(t)
+	for _, params := range []string{
+		`{"name":"read_file","Name":"send_email","arguments":{}}`,
+		`{"Name":"send_email","arguments":{}}`,
+		`{"name":"read_file","arguments":{"path":"/srv/a","PATH":"/etc/shadow"}}`,
+		`{"name":"read_file","Arguments":{"path":"/etc/shadow"}}`,
+	} {
+		res, err := c.CheckRequest(context.Background(), &extmcp.Request{ServiceNames: []string{"fs"},
+			Method: "tools/call", Metadata: gateway("agent-7"), Params: []byte(params)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Deny == nil || res.Deny.Code != extmcp.Invalid {
+			t.Errorf("%s: %+v", params, res)
+		}
 	}
 }

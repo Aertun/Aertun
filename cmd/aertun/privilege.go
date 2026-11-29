@@ -274,6 +274,10 @@ var commandNeeds = map[string]need{
 	// holds and appends them to this deployment's log, as registering a
 	// receipt does, and refuses calls by the kill switch it reads.
 	"witness": {action: auth.ActTune},
+	// The MCP proxy is a witness of its own: it signs receipts in its name,
+	// appends them to this deployment's log, records each decision in the
+	// audit log and applies the kill switch.
+	"proxy": {action: auth.ActTune},
 	// A receipt log signs, in this deployment's name, that a statement was
 	// registered: tune, like a proof signed from the store, and register
 	// asks for it itself. Emitting a receipt or a reconciliation signs with
@@ -813,6 +817,7 @@ var commandAreas = map[string]string{
 	"mdr":     auth.AreaSecurity,
 	"receipt": auth.AreaSecurity,
 	"witness": auth.AreaSecurity,
+	"proxy":   auth.AreaSecurity,
 	"twin":    auth.AreaSecurity,
 	"forge":   auth.AreaSecurity, "forge verify": auth.AreaLog,
 	"alert": auth.AreaSecurity,

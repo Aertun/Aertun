@@ -541,6 +541,28 @@ kill switch at the gateway, so a call an agent leaves out of its own account
 is caught where the gateway and the server both saw it. Tested against a live
 agentgateway v1.7.0.
 
+**Any MCP server over stdio**, behind a policy (`aertun proxy`): the agent's
+host starts Aertun where it started the server, and Aertun starts the server.
+Each tool call meets the kill switch, then the policy, then the audit log,
+before the server sees it, and gets a signed receipt from the gateway's
+vantage with its outcome. The policy's rules are taken in order, the first that
+matches deciding: by tool and agent, a condition over the arguments, a budget
+counted across the session, or a threat score, each rule allows, denies, holds
+the call for approval, or masks named fields and forwards the rest. The model
+is mcp-gate's, ported; [an example policy](integrations/mcp-proxy/support-agent.json)
+holds refunds to a budget, masks bcc and keeps writes out of /etc. A message a
+server could read otherwise than Aertun did is refused: duplicate members,
+names that differ only in case (which a Go server would match), batches.
+Only tool calls are governed; resources and prompts pass unexamined. In the
+agent's MCP settings:
+
+```json
+{"mcpServers": {"billing": {"command": "aertun", "args": ["proxy",
+  "--policy", "support-agent.json", "--agent", "support-1",
+  "--target", "https://billing.example/", "--issuer", "https://proxy.example/",
+  "--key", "proxy.key", "--", "billing-mcp-server"]}}}
+```
+
 **Another vendor's AI verdicts** arrive as a file: JSON lines or CSV with the
 columns `alert`, `verdict`, `at` and optionally `confidence`, `disposition`,
 `disposition_at`, `source`. A file carrying any other column, such as the

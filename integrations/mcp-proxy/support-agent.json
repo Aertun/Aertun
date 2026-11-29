@@ -1,0 +1,54 @@
+{
+  "name": "support-agent-policy",
+  "version": "1",
+  "default_effect": "deny",
+  "rules": [
+    {
+      "id": "threat-scan-hold",
+      "effect": "require_approval",
+      "min_threat_score": 4,
+      "reason": "the call's arguments tripped the threat scan; a person reviews it",
+      "obligations": {"notify": "secops-review"}
+    },
+    {
+      "id": "allow-readonly",
+      "effect": "allow",
+      "tools": ["*.read", "*.list", "*.search", "*.get"],
+      "reason": "read-only tools carry no write risk"
+    },
+    {
+      "id": "refund-small-capped",
+      "effect": "allow",
+      "tools": "billing.refund",
+      "agents": "support-*",
+      "when": {"field": "amount", "op": "lt", "value": 500},
+      "budget": {"key": "refund_total", "field": "amount", "limit": 2000},
+      "reason": "support agents may refund under 500 each, and under 2000 in a session"
+    },
+    {
+      "id": "refund-large-approval",
+      "effect": "require_approval",
+      "tools": "billing.refund",
+      "reason": "a large refund, or one past the session's budget, needs a person's approval"
+    },
+    {
+      "id": "email-redact-bcc",
+      "effect": "redact",
+      "tools": "email.send",
+      "redact_fields": ["bcc", "headers.x-internal"],
+      "reason": "no silent copies leave by bcc",
+      "obligations": {"notify": "secops-review"}
+    },
+    {
+      "id": "deny-sensitive-fs",
+      "effect": "deny",
+      "tools": ["fs.write", "fs.delete"],
+      "when": {"any": [
+        {"field": "path", "op": "startswith", "value": "/etc"},
+        {"field": "path", "op": "startswith", "value": "/var/secrets"},
+        {"field": "path", "op": "regex", "value": "\\.env$"}
+      ]},
+      "reason": "sensitive filesystem locations are off-limits"
+    }
+  ]
+}

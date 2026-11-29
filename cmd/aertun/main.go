@@ -94,6 +94,7 @@ Proving AI security work: checked against evidence the AI did not write, then si
   aertun research export --key F --out DIR [--since 30d | --from T --to T] [--scorecard F --scorecard-key F]... [--iterations N] [--public-key F]   the dataset a paper's figures are drawn from: what this store recorded and this machine measured, de-identified, with a datasheet for every column, signed
   aertun research verify DIR --public-key F   every table held to its digest and the datasheet to its signature
   aertun witness agentgateway --issuer URI --key F --secret-file F [--listen 127.0.0.1:9001] [--backend NAME=URI]... [--allow-unregistered] [--deadline 10m] [--listen-any]   the policy server agentgateway's mcpGuardrails calls: a signed receipt from the gateway's vantage for every tool call, and the kill switch at the gateway
+  aertun proxy --policy F --agent NAME --target URI --issuer URI --key F [--allow-unregistered] [--deadline 10m] -- COMMAND [ARG...]   an MCP server over stdio behind a policy: each tool call allowed, redacted, denied or held for approval by the first rule that matches, the decision in the audit log, a signed receipt from the gateway's vantage, and the kill switch
   aertun hook claude-code --agent NAME --key F --issuer URI [--mcp SERVER=URL]   a Claude Code hook: the kill switch refuses a disabled agent's tool calls, and every call it makes gets a signed receipt
   aertun backup --out FILE [--passphrase-file F]   the whole store in one encrypted file (AES-256-GCM, a PBKDF2 passphrase), the logs copied as they stood
   aertun restore FILE --to DIR [--passphrase-file F]   into a new directory, then the audit log held to the head at backup, every signed head and every anchored root
@@ -225,54 +226,12 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	// --json is global rather than per-command, because a caller scripting this
-	// should not have to remember which subcommands happen to support it.
-	args := os.Args[1:]
-	jsonMode := false
-	filtered := args[:0]
-	for _, a := range args {
-		if a == "--json" {
-			jsonMode = true
-			continue
-		}
-		filtered = append(filtered, a)
-	}
-	args = filtered
-
+	jsonMode, root, token, rest := globalFlags(os.Args[1:])
+	flagToken = token
 	w = out.New(jsonMode)
 	bold, dim = w.Bold(), w.Dim()
 	green, yellow, red, reset = w.Green(), w.Yellow(), w.Red(), w.Reset()
 
-	root := defaultRoot
-	// A tiny hand-rolled global flag pass, so `--root` and `--token` work
-	// before the subcommand as well as after it.
-	//
-	// --token is taken here, once, rather than declared by each command's
-	// own flag set: every refusal in this program ends "Present one with
-	// --token, ~/.aertun/token, or AERTUN_TOKEN", and that sentence is true
-	// only if no command can reject the flag as one it never declared.
-	var rest []string
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--root" && i+1 < len(args) {
-			root = args[i+1]
-			i++
-			continue
-		}
-		if v, ok := strings.CutPrefix(args[i], "--root="); ok {
-			root = v
-			continue
-		}
-		if args[i] == "--token" && i+1 < len(args) {
-			flagToken = args[i+1]
-			i++
-			continue
-		}
-		if v, ok := strings.CutPrefix(args[i], "--token="); ok {
-			flagToken = v
-			continue
-		}
-		rest = append(rest, args[i])
-	}
 	if len(rest) == 0 {
 		usage()
 		os.Exit(2)
@@ -415,6 +374,8 @@ func main() {
 		err = cmdResearch(root, cmdArgs)
 	case "witness":
 		err = cmdWitness(root, cmdArgs)
+	case "proxy":
+		err = cmdProxy(root, cmdArgs)
 	case "hook":
 		err = cmdHook(root, cmdArgs)
 	case "backup":
@@ -504,6 +465,43 @@ func main() {
 		}
 		os.Exit(out.ExitFailure)
 	}
+}
+
+// globalFlags takes the flags every command accepts out of args, before
+// the subcommand or after it: --json, --root and --token. --json is global
+// so a caller scripting this need not remember which subcommands support
+// it; --token is taken here, once, rather than by each command's own flags,
+// because every refusal ends "Present one with --token, ~/.aertun/token,
+// or AERTUN_TOKEN", and that is true only if no command can reject the
+// flag as one it never declared.
+//
+// The pass stops at "--": what follows is another program's command line
+// (aertun proxy -- SERVER ...), and a --json, --root or --token there is
+// that program's, never this one's.
+func globalFlags(args []string) (jsonMode bool, root, token string, rest []string) {
+	root = defaultRoot
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return jsonMode, root, token, append(rest, args[i:]...)
+		case a == "--json":
+			jsonMode = true
+		case a == "--root" && i+1 < len(args):
+			root = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--root="):
+			root = strings.TrimPrefix(a, "--root=")
+		case a == "--token" && i+1 < len(args):
+			token = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--token="):
+			token = strings.TrimPrefix(a, "--token=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return jsonMode, root, token, rest
 }
 
 // cmdInit makes the store: a directory private to this account, with the
