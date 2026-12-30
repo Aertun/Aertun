@@ -172,7 +172,8 @@ func TestAnAgentNobodySawIsInconclusive(t *testing.T) {
 func TestOnlyARegisteredAgentIsReconciled(t *testing.T) {
 	root := reconcileSite(t)
 	key, _ := signingFiles(t)
-	err := cmdAgent(root, []string{"reconcile", "stranger", "--since", "2026-11-01", "--key", key})
+	err := cmdAgent(root, []string{"reconcile", "stranger", "--since",
+		time.Now().UTC().AddDate(0, 0, -7).Format(time.DateOnly), "--key", key})
 	if err == nil || !strings.Contains(err.Error(), "is registered") {
 		t.Errorf("an unregistered agent: %v", err)
 	}
