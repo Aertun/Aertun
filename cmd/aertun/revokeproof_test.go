@@ -201,12 +201,19 @@ func TestAUseASourceCannotNameStopsTheProof(t *testing.T) {
 // deployment uses.
 func awsAct(t *testing.T, at time.Time, arn string) telemetry.Event {
 	t.Helper()
+	return awsActIn(t, at, arn, "us-east-1")
+}
+
+// awsActIn is one in a region other than the usual.
+func awsActIn(t *testing.T, at time.Time, arn, region string) telemetry.Event {
+	t.Helper()
 	s, ok := source.Find("aws", "cloudtrail")
 	if !ok {
 		t.Fatal("there is no CloudTrail mapping")
 	}
 	e, missed := s.Map(map[string]any{"eventTime": at.Format(time.RFC3339), "eventName": "ListRoles",
-		"eventSource": "iam.amazonaws.com", "userIdentity": map[string]any{"arn": arn}})
+		"eventSource": "iam.amazonaws.com", "awsRegion": region,
+		"recipientAccountId": "111122223333", "userIdentity": map[string]any{"arn": arn}})
 	if len(missed) > 0 {
 		t.Fatal(missed)
 	}
@@ -276,5 +283,37 @@ func TestAProofEndsBeforeWhatHasNotArrived(t *testing.T) {
 		now.Add(-time.Minute).Format(time.RFC3339)}, args...))
 	if err == nil || !strings.Contains(err.Error(), "may not be here yet") {
 		t.Errorf("a period ending a minute ago was taken: %v", err)
+	}
+}
+
+// A region that went silent is not vouched for by one that was busy: AWS
+// keeps each region's record apart, and one of them can stop arriving alone.
+func TestABusyRegionDoesNotSpeakForASilentOne(t *testing.T) {
+	root := reconcileSite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	revoked := now.Add(-3 * time.Hour)
+	in := func(at time.Time, who, region string) telemetry.Event {
+		return awsActIn(t, at, "arn:aws:iam::111122223333:user/"+who, region)
+	}
+	evs := []telemetry.Event{in(revoked.Add(-time.Hour), "triage", "eu-west-1")}
+	for at := revoked; at.Before(now); at = at.Add(20 * time.Minute) {
+		evs = append(evs, in(at, "somebody-else", "us-east-1"))
+	}
+	appendAgentEvents(t, root, evs...)
+	args := []string{"--identity", "aws:arn:aws:iam::111122223333:user/triage",
+		"--at", revoked.Format(time.RFC3339)}
+	st, err := revocationProof(t, root, args...)
+	if err == nil || st.Predicate.Verdict != proof.Inconclusive {
+		t.Fatalf("eu-west-1 was silent: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
+	}
+	if got := st.Predicate.Revocation.Sources[0].Source; got != "aws/cloudtrail/111122223333/eu-west-1" {
+		t.Errorf("the silent source is named %q", got)
+	}
+
+	for at := revoked; at.Before(now); at = at.Add(20 * time.Minute) {
+		appendAgentEvents(t, root, in(at, "somebody-else", "eu-west-1"))
+	}
+	if st, err = revocationProof(t, root, args...); err != nil || st.Predicate.Verdict != proof.Proven {
+		t.Errorf("eu-west-1 was listening: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
 	}
 }

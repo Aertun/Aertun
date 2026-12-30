@@ -21,6 +21,12 @@ Unreleased
   that much earlier by default, and a later --until is refused with the time
   to use.
 
+* Security: a revocation proof judges each AWS account and region apart.
+  They were one source, so when the region an identity worked in stopped
+  arriving, any event from another region passed for it still listening, and
+  "proven" was signed over a silence nobody was watching.  The proof now
+  names each one, such as aws/cloudtrail/111122223333/eu-west-1.
+
 * Security: an address is no longer written to the audit log with the
   credentials it can hold.  A user and password, a query and a fragment are
   each written as "…", in every detail and resource of every record; the

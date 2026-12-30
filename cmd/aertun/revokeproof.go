@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -252,21 +253,22 @@ func proofRevocation(root string, args []string) error {
 			if e.Actor.Issuer != "" {
 				actor = e.Actor.Issuer + ":" + e.Actor.Value
 			}
-			if !proof.ValidSource(e.Source) {
+			from := place(e)
+			if !proof.ValidSource(from) {
 				// A source a proof cannot name. Its other events change
 				// nothing; one naming a watched identity would be a use or
 				// a witness left out, so it stops the proof instead.
 				if _, ok := wa.Watched(actor); ok {
 					return fmt.Errorf("source %q saw %s, and a proof cannot name it: rename the "+
-						"feed (lower-case letters, digits, . _ / -)", e.Source, actor)
+						"feed (lower-case letters, digits, . _ / -)", from, actor)
 				}
 				return nil
 			}
 			refused := e.Disposition == telemetry.DispositionBlocked ||
 				e.Disposition == telemetry.DispositionFailed
-			wa.Event(e.Source, actor, e.Time, refused)
+			wa.Event(from, actor, e.Time, refused)
 			if _, ok := wa.Watched(actor); ok {
-				line(map[string]any{"source": e.Source, "actor": actor, "at": e.Time, "refused": refused})
+				line(map[string]any{"source": from, "actor": actor, "at": e.Time, "refused": refused})
 			}
 			return nil
 		})
@@ -337,6 +339,17 @@ func proofRevocation(root string, args []string) error {
 		}
 	}
 	return notProven(st)
+}
+
+// place is the source whose silence an event breaks. AWS keeps a record for
+// each account and region, and each can stop arriving alone, so an event from
+// one says nothing about another.
+func place(e telemetry.Event) string {
+	account, region := e.Raw["recipientAccountId"], e.Raw["awsRegion"]
+	if e.Actor.Issuer != "aws" && !strings.HasPrefix(e.Source, "aws/") || account == "" && region == "" {
+		return e.Source
+	}
+	return e.Source + "/" + cmp.Or(account, "unknown") + "/" + cmp.Or(region, "unknown")
 }
 
 // lateness is how long after an act the slowest of the identities' own
