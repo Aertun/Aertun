@@ -40,6 +40,9 @@ type act struct {
 	refused    bool
 	// unclear is that the record does not say whether it was refused.
 	unclear bool
+	// what is what was asked for, when it was refused for want of a
+	// permission rather than of a credential.
+	what string
 	// sent is the delivery that brought it and what it said, for a source
 	// that may send one again.
 	sent string
@@ -61,8 +64,6 @@ type revokeEvidence struct {
 	lost []string
 	// leavesOut is what each source does not record.
 	leavesOut map[string]string
-	// own is what this program's own log shows, whose silence is evidence.
-	own []act
 }
 
 // gather reads the store once for what the identities opened and once for
@@ -92,6 +93,8 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 	if err != nil {
 		return nil, err
 	}
+	// could is what each identity had been let do before it was revoked.
+	could := map[string]bool{}
 	err = sp.Range(from, to, func(e telemetry.Event) error {
 		// The store's copies of this program's own log are read from the
 		// log itself, verified, and not counted twice.
@@ -134,6 +137,11 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 		if acted {
 			refused, clear := refusal(e)
 			a := act{source: from, id: id, at: e.Time, refused: refused, unclear: !clear}
+			if refused && denied(e) {
+				a.what = id + " " + e.Message
+			} else if !refused && clear && e.Time.Before(win.Revoked) {
+				could[id+" "+e.Message] = true
+			}
 			if d := e.Raw["delivery"]; d != "" {
 				a.sent = d + " " + e.Raw["sha256"]
 			}
@@ -141,6 +149,14 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 		}
 		return nil
 	})
+	// Being refused something it could do before shows the revocation
+	// holding. Being refused something it never could shows a credential
+	// that still signs in.
+	for i, a := range g.acts {
+		if a.what != "" && !could[a.what] {
+			g.acts[i].refused, g.acts[i].unclear = false, true
+		}
+	}
 	// A delivery sent again is the first one, not a second act. The same
 	// delivery saying something else is not it sent again.
 	slices.SortStableFunc(g.acts, func(a, b act) int { return a.at.Compare(b.at) })
@@ -169,9 +185,8 @@ func (g *revokeEvidence) ownLog(events []audit.Event, name string) {
 		// A call that passed the gate and then failed was let in; a token
 		// exchange that failed gave out nothing.
 		refused := e.Outcome == audit.Denied || !call && e.Outcome != audit.Success
-		g.own = append(g.own, act{source: SelfSource, id: "aertun:" + name, at: at, refused: refused})
+		g.acts = append(g.acts, act{source: SelfSource, id: "aertun:" + name, at: at, refused: refused})
 	}
-	g.acts = append(g.acts, g.own...)
 }
 
 // unseen refuses an identity the operator named that nothing has seen, when
@@ -227,7 +242,7 @@ func (g *revokeEvidence) end(until time.Time) time.Time {
 func (g *revokeEvidence) after(t time.Time) (time.Time, bool) {
 	var first time.Time
 	for _, a := range g.acts {
-		if !a.refused && !a.at.Before(t) && (first.IsZero() || a.at.Before(first)) {
+		if !a.refused && !a.unclear && !a.at.Before(t) && (first.IsZero() || a.at.Before(first)) {
 			first = a.at
 		}
 	}
@@ -310,6 +325,18 @@ func refusal(e telemetry.Event) (refused, clear bool) {
 		return e.Raw["code"] == "401" || e.Raw["code"] == "403", true
 	}
 	return false, false
+}
+
+// denied reports whether a refusal was for want of a permission: the
+// credential was good, or the source would not know whose act it was.
+func denied(e telemetry.Event) bool {
+	code := strings.ToLower(e.Raw["errorCode"])
+	for _, no := range []string{"accessdenied", "unauthorized", "notauthorized", "forbidden"} {
+		if strings.Contains(code, no) {
+			return true
+		}
+	}
+	return e.Raw["code"] == "403"
 }
 
 // awsRefusals are what an AWS error code holds, in any service's spelling,

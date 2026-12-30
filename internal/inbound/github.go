@@ -55,9 +55,6 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		Installation struct {
 			Account login `json:"account"`
 		} `json:"installation"`
-		Key struct {
-			ID json.Number `json:"id"`
-		} `json:"key"`
 		Repository struct {
 			FullName string `json:"full_name"`
 			Owner    login  `json:"owner"`
@@ -119,7 +116,15 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		set("actor_id", p.Sender.ID.String())
 	}
 	if event == "deploy_key" {
-		set("deploy_key", p.Key.ID.String())
+		var made struct {
+			Key struct {
+				ID json.Number `json:"id"`
+			} `json:"key"`
+		}
+		if err := json.Unmarshal(body, &made); err != nil {
+			return nil, fmt.Errorf("the body does not name the deploy key: %w", err)
+		}
+		set("deploy_key", made.Key.ID.String())
 	}
 	return r, nil
 }

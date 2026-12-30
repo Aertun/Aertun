@@ -50,6 +50,15 @@ func TestWhoAGitHubDeliverySaysActed(t *testing.T) {
 		}
 	}
 	h := http.Header{}
+	h.Set("X-GitHub-Event", "deploy_key")
+	r, err := GitHubRecord(h, []byte(`{"action":"created","key":{"id":100},"sender":{"login":"dana","id":7}}`), time.Now())
+	if err != nil || r["deploy_key"] != "100" || r["actor_id"] != "7" {
+		t.Errorf("a deploy key was read as %v (%v)", r, err)
+	}
+	h.Set("X-GitHub-Event", "something_new")
+	if r, err = GitHubRecord(h, []byte(`{"key":"a name","sender":{"login":"dana","id":7}}`), time.Now()); err != nil || r["actor"] != "dana" {
+		t.Errorf("an event with a key of another shape was read as %v (%v)", r, err)
+	}
 	h.Set("X-GitHub-Event", "push\nevil")
 	if _, err := GitHubRecord(h, []byte(`{}`), time.Now()); err == nil {
 		t.Error("a header that names no event was taken")

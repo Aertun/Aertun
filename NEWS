@@ -6,8 +6,9 @@ Unreleased
 
 * Security: built with Go 1.27.5, which fixes six vulnerabilities in Go's
   own library that Aertun reaches, in its web server and outgoing
-  connections, its form uploads and its JSON reader: GO-2026-7037, 7038, 7039, 7049, 7051 and 7052.  Anybody
-  who builds from source needs Go 1.27.5 too.
+  connections, its form uploads and its JSON reader: GO-2026-7037,
+  7038, 7039, 7049, 7051 and 7052.  Anybody who builds from source needs
+  Go 1.27.5 too.
 
 * Security: `aertun proof revocation` no longer signs "proven" for an AWS
   role that came back.  AWS gives every use of a role a new name, and the
@@ -36,7 +37,9 @@ Unreleased
 
 * Security: more ways a revocation proof said "proven" and should not have:
   - a call that failed for its own reasons, such as NoSuchBucketPolicy, was
-    counted as the credential being refused.  Only a refusal is one now;
+    counted as the credential being refused.  Only a refusal is one now,
+    and only of something the identity could do before: a key nobody
+    disabled is refused what it never could do as well;
   - a record the mapping could not read was passed over.  One in the period
     that names the identity, or was not kept to ask, makes it inconclusive;
   - a use recorded after the period's default end is no longer left out: the
