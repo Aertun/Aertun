@@ -142,6 +142,9 @@ type Source struct {
 	// watermark. Required, because a default here would be a number
 	// somebody else's source made up.
 	Lateness time.Duration `json:"lateness"`
+	// LeavesOut is what an identity can do in the tool that this stream does
+	// not record, in words a proof can carry: silence says nothing of it.
+	LeavesOut string `json:"leaves_out,omitempty"`
 }
 
 // PersonField is the raw field an event carries its acting person in.

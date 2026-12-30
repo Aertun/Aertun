@@ -55,6 +55,9 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		Installation struct {
 			Account login `json:"account"`
 		} `json:"installation"`
+		Key struct {
+			ID json.Number `json:"id"`
+		} `json:"key"`
 		Repository struct {
 			FullName string `json:"full_name"`
 			Owner    login  `json:"owner"`
@@ -111,12 +114,20 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		actor = ""
 	}
 	set("actor", actor)
+	if actor != "" && actor == p.Sender.Login {
+		// A login can be changed, and the number behind it cannot.
+		set("actor_id", p.Sender.ID.String())
+	}
+	if event == "deploy_key" {
+		set("deploy_key", p.Key.ID.String())
+	}
 	return r, nil
 }
 
 type login struct {
-	Login string `json:"login"`
-	Type  string `json:"type"`
+	Login string      `json:"login"`
+	Type  string      `json:"type"`
+	ID    json.Number `json:"id"`
 }
 
 type slug struct {

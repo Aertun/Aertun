@@ -84,12 +84,15 @@ func cloudTrail() Source {
 			// identity that is stopped goes on in the sessions it opened,
 			// and only the key's id joins the two. An id is not a secret.
 			"userIdentity.accessKeyId as key_id",
+			"userIdentity.principalId as user_id",
 			"responseElements.credentials.accessKeyId as made_session",
 			"responseElements.accessKey.accessKeyId as made_key",
 			"responseElements.assumedRoleUser.arn as made_role"},
 		// Delivery is documented as typically within about fifteen
 		// minutes of an API call, and batches rather than streams.
 		Lateness: 15 * time.Minute,
+		LeavesOut: "acts on the data itself, such as reading an object, unless the trail " +
+			"records data events",
 	}
 }
 
@@ -378,8 +381,9 @@ func githubWebhook() Source {
 		Actor: "actor", Target: "repo", Message: "what",
 		Require: []string{"arrived", "event"},
 		Keep: []string{"event", "action", "account", "repo", "sender_type",
-			"follows", "trigger", "delivery", "sha256"},
-		Lateness: time.Minute,
+			"follows", "trigger", "delivery", "sha256", "actor_id", "deploy_key"},
+		Lateness:  time.Minute,
+		LeavesOut: "clones and fetches",
 	}
 }
 

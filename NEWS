@@ -28,9 +28,12 @@ Version 0.2.2
 * Security: a revocation proof follows what the identity had opened.  A
   session an AWS user opened before it was stopped, a session that session
   opened, and a key it made for another user go on working, and each is now
-  matched by its key's id and counts as the identity.  One that cannot be
-  followed (no key id in the record, or a role in an account not collected
-  here) makes the proof inconclusive, and the proof says how many.
+  matched by its key's id and counts as the identity, back to thirty days
+  before the revocation.  One that cannot be followed (no key id in the
+  record, a role in an account not collected here, or a GitHub deploy key,
+  which outlives whoever made it and is not named when it is used) makes
+  the proof inconclusive, and the proof says how many.  A deploy key that
+  was deleted is no longer one of them.
 
 * Security: more ways a revocation proof said "proven" and should not have:
   - a call that failed for its own reasons, such as NoSuchBucketPolicy, was
@@ -40,7 +43,8 @@ Version 0.2.2
     inconclusive;
   - a use recorded after the period's default end is no longer left out: the
     period then runs to now;
-  - AWS names and GitHub logins are matched whatever their case;
+  - AWS names and GitHub logins are matched whatever their case, and an IAM
+    user or GitHub account that is renamed is followed by the id it keeps;
   - an identity nothing has ever seen, named beside one that was, is refused
     rather than carried in a proof that says nothing of it;
   - records are read to now, not to a day after the period, and a source not
@@ -49,6 +53,10 @@ Version 0.2.2
   One person's session of an IAM Identity Center role can be watched by
   itself, since its name is theirs every time.
 
+* A revocation proof says what each log it rests on does not record:
+  CloudTrail leaves out reading an object unless data events are on, and
+  GitHub's webhooks leave out clones and fetches.
+
 * `aertun inbound add github NAME` reads what GitHub's webhooks send, on every
   GitHub plan, and needs no mapping named.  The mapping it used to ask for,
   github/audit, is the audit log's, which no webhook carries, so such a feed
@@ -56,7 +64,10 @@ Version 0.2.2
   stored with who did it, on what, and nothing anybody wrote.  A finished
   workflow is not taken for its author at work, a check is its app's, and a
   run started by a timer is the act of whoever left it running.  An app's
-  login, such as triage[bot], can now be named in a proof.
+  login, such as triage[bot], can now be named in a proof.  The admin screen
+  no longer asks for GitHub's mapping, and both it and the terminal say
+  where on GitHub the address and secret go.  `--mapping` still takes one of
+  your own.
 
 * AWS's own services acting for themselves, which CloudTrail records without
   an ARN, are stored under the service's name rather than turned away.

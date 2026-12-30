@@ -6,6 +6,7 @@ package proof
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -96,6 +97,7 @@ const (
 var (
 	issuerShape    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 	valueShape     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/+\[\]-]{0,127}$`)
+	leavesOutShape = regexp.MustCompile(`^[A-Za-z0-9 ,.'()-]{0,200}$`)
 	connectorShape = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,63}$`)
 )
 
@@ -129,6 +131,9 @@ type RevocationSource struct {
 	// Unfollowed is how many sessions it opened, or credentials it made,
 	// before it was revoked that nothing here can recognise in use.
 	Unfollowed int `json:"unfollowed,omitempty"`
+	// LeavesOut is what the identity can do there that the source does not
+	// record, so that its silence says nothing of it.
+	LeavesOut string `json:"leaves_out,omitempty"`
 	// Complete marks this program's own audit log: every act it records
 	// passes the gate that writes it, so its silence is evidence.
 	Complete bool `json:"complete,omitempty"`
@@ -367,7 +372,7 @@ func (ev *RevocationEvidence) wellFormed() error {
 		}
 		names[s.Source] = true
 		if s.Before < 0 || s.Uses < 0 || s.Refused < 0 || s.Quiet < 0 || s.Quiet > ev.Stretches ||
-			s.Unclear < 0 || s.Unfollowed < 0 ||
+			s.Unclear < 0 || s.Unfollowed < 0 || !leavesOutShape.MatchString(s.LeavesOut) ||
 			(s.Complete && (s.Account || s.Quiet != 0)) {
 			return fmt.Errorf("source %s's counts do not hold together", s.Source)
 		}
@@ -495,6 +500,12 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 		span(time.Duration(ev.Lookback)*time.Second))
 	if len(parts) > 0 {
 		watch.Detail += ": " + strings.Join(parts, "; ")
+	}
+	for i, s := range ev.Sources {
+		same := func(o RevocationSource) bool { return o.watched() && o.LeavesOut == s.LeavesOut }
+		if s.watched() && s.LeavesOut != "" && !slices.ContainsFunc(ev.Sources[:i], same) {
+			watch.Detail += fmt.Sprintf("; %s does not record %s", s.Source, s.LeavesOut)
+		}
 	}
 	if ev.verdict() == Inconclusive {
 		switch {

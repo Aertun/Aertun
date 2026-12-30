@@ -62,6 +62,7 @@ type source struct {
 	before, uses, refused int
 	unclear, unfollowed   int
 	behind                bool
+	leavesOut             string
 	heard                 []bool
 	complete, account     bool
 }
@@ -118,6 +119,9 @@ func (wa *Watch) Unclear(name string, n int) { wa.source(name).unclear += n }
 // what it saw last may not be here yet, so it was not listening to the end.
 func (wa *Watch) Behind(name string) { wa.source(name).behind = true }
 
+// LeavesOut says what a source does not record of what an identity can do.
+func (wa *Watch) LeavesOut(name, what string) { wa.source(name).leavesOut = what }
+
 // Unfollowed marks n sessions or credentials the subject opened before it
 // was revoked that nothing read here can be recognised by.
 func (wa *Watch) Unfollowed(name string, n int) { wa.source(name).unfollowed += n }
@@ -172,7 +176,7 @@ func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 		}
 		out = append(out, proof.RevocationSource{Source: name, Before: s.before, Uses: s.uses,
 			Refused: s.refused, Quiet: quiet, Unclear: s.unclear, Unfollowed: s.unfollowed,
-			Complete: s.complete, Account: s.account})
+			Complete: s.complete, Account: s.account, LeavesOut: s.leavesOut})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })
 	uses := append([]proof.RevocationUse{}, wa.uses...)
