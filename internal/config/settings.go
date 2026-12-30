@@ -190,7 +190,7 @@ var settings = []Setting{
 		Controls: []string{"SC-7", "AU-3", "AC-7"},
 	},
 	{
-		Key: "admin.base_url", Kind: Text, Default: "",
+		Key: "admin.base_url", Kind: Text, Default: "", Address: true,
 		Summary: "where people and programs reach the console, e.g. https://aertun.example.com",
 		Why: "The address an enrolment link names, and the one a feed tells " +
 			"the system pushing to it. Taken from each request's Host header " +
@@ -265,7 +265,7 @@ var settings = []Setting{
 			"given, comma-separated.",
 	},
 	{
-		Key: "siem.stream.url", Kind: Text, Default: "",
+		Key: "siem.stream.url", Kind: Text, Default: "", Address: true,
 		Summary:  "a SIEM to push the audit log to as it is written",
 		Controls: []string{"AU-4(1)", "AU-6(4)", "AU-9(2)"},
 		Why: "The audit log kept where this program cannot reach it, so a person who " +
@@ -292,7 +292,7 @@ var settings = []Setting{
 		Weaker: onIsWeaker("people's names leave in the audit stream"),
 	},
 	{
-		Key: "ssf.transmit.receivers", Kind: List, Default: "",
+		Key: "ssf.transmit.receivers", Kind: List, Default: "", Address: true,
 		Summary:  "addresses that hear the agent kill switch, as SSF receivers",
 		Controls: []string{"AC-2(3)", "AC-2"},
 		Why: "Each entry is where a receiver listens for security event tokens " +

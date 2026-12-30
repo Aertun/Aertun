@@ -398,7 +398,7 @@ func githubWebhook() Source {
 			"via", "app_id", "acted_at", "said_at", "same_act", "hook_repo"},
 		Lateness: time.Minute,
 		LeavesOut: "clones and fetches, events the webhook is not set to send, or a delivery " +
-			"that failed while this program could not be reached",
+			"that did not reach this program, or not with the right signature",
 	}
 }
 

@@ -761,6 +761,9 @@ func (g *revokeEvidence) unread(root string, win revoke.Window, events []audit.E
 			return err
 		}
 	}
+	if err := g.givenUp(root, win.From(), events, wa); err != nil {
+		return err
+	}
 	sources, err := held.Sources()
 	if err != nil {
 		return err
@@ -806,20 +809,55 @@ func (g *revokeEvidence) unread(root string, win revoke.Window, events []audit.E
 	return nil
 }
 
+// theirs reports whether a source's records are of one of the identities'
+// own systems.
+func (g *revokeEvidence) theirs(source string) bool {
+	issuer, _, _ := strings.Cut(source, "/")
+	return proof.ValidSource(source) && slices.ContainsFunc(g.watched, func(id string) bool {
+		return strings.HasPrefix(id, issuer+":")
+	})
+}
+
+// feedSource is the source a feed's deliveries are stored as.
+func feedSource(f inbound.Feed) string {
+	switch {
+	case f.Kind == inbound.Okta:
+		return "okta/system"
+	case f.Kind == inbound.GitHub && f.Mapping == "github/audit":
+		return githubSource
+	}
+	return f.Mapping
+}
+
+// givenUp marks the deliveries that were taken and then given up on, which
+// the log says and nothing else does.
+func (g *revokeEvidence) givenUp(root string, from time.Time, events []audit.Event, wa *revoke.Watch) error {
+	feeds, err := loadFeeds(root)
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		at, err := time.Parse(time.RFC3339Nano, e.At)
+		if e.Action != "inbound.dropped" || err != nil || at.Before(from) {
+			continue
+		}
+		f, ok := feeds[strings.TrimPrefix(e.Resource, "/feeds/")]
+		if source := feedSource(f); ok && g.theirs(source) {
+			n, _ := strconv.Atoi(e.Detail["records"])
+			wa.Unclear(source, max(n, 1))
+		}
+	}
+	return nil
+}
+
 // countedOnly marks what was turned away before such records were kept, when
 // only how many was: which of them name an identity nobody can say, so any
 // of them may.
 func (g *revokeEvidence) countedOnly(root string, from, to time.Time, events []audit.Event, wa *revoke.Watch) error {
-	theirs := func(name string) bool {
-		issuer, _, _ := strings.Cut(name, "/")
-		return proof.ValidSource(name) && slices.ContainsFunc(g.watched, func(id string) bool {
-			return strings.HasPrefix(id, issuer+":")
-		})
-	}
 	for _, e := range events {
 		name, ok := strings.CutPrefix(e.Resource, "/collect/")
 		at, err := time.Parse(time.RFC3339Nano, e.At)
-		if !ok || err != nil || at.Before(from) || !at.Before(to) || !theirs(name) {
+		if !ok || err != nil || at.Before(from) || !at.Before(to) || !g.theirs(name) {
 			continue
 		}
 		if n, err := strconv.Atoi(e.Detail["missed"]); err == nil && n > 0 {
@@ -835,12 +873,8 @@ func (g *revokeEvidence) countedOnly(root string, from, to time.Time, events []a
 		return err
 	}
 	for name, f := range feeds {
-		mapping := f.Mapping
-		if f.Kind == inbound.GitHub && mapping == "github/audit" {
-			mapping = githubSource
-		}
-		if st := status[name]; st != nil && st.Missed > 0 && theirs(mapping) {
-			wa.Unclear(mapping, st.Missed)
+		if st := status[name]; st != nil && st.Missed > 0 && g.theirs(feedSource(f)) {
+			wa.Unclear(feedSource(f), st.Missed)
 		}
 	}
 	return nil
