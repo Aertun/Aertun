@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -352,6 +353,15 @@ var stops = []struct {
 	}},
 	{"the log stopped arriving", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.revoked.Add(time.Hour))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+	}},
+	{"the log stopped for two hours and came back", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		gap := b.revoked.Add(time.Hour)
+		b.docs["aws/cloudtrail"] = slices.DeleteFunc(b.docs["aws/cloudtrail"], func(d told) bool {
+			at, _ := time.Parse(time.RFC3339, d.doc.(map[string]any)["eventTime"].(string))
+			return at.After(gap) && at.Before(gap.Add(125*time.Minute))
+		})
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
 	}},
 	{"its region silent, another busy", []string{benchUser}, unsure, func(b *stopBench) {
