@@ -513,7 +513,7 @@ somebody else reported about their own product.
 | **Sigma, read** | Every one of the 4,544 `.yml` files in [SigmaHQ](https://github.com/SigmaHQ/sigma) (commit `54967d6`, 13 November 2026) reads to the same values as PyYAML's reader with type inference off. |
 | **Sigma, compiled** | 3,076 of the 3,164 core rules (97.2%), 455 of 474 emerging-threat rules (96.0%) and 140 of 141 threat-hunting rules (99.3%). Each rule refused is refused by name for a construct not implemented: a bare keyword search over the whole event (94), and the `fieldref` (6), `i` (5), `expand` (2) and `wide` (1) modifiers. |
 | **Proof signatures** | A proof's Ed25519 signature verifies with Python's `cryptography` package and its ML-DSA-65 signature with OpenSSL 3.6.2, through [verify.py](scripts/verifyproof/verify.py), which shares no code with Aertun; one changed character is refused by both. |
-| **Supply chain** | No third-party module in `go.mod`; `govulncheck` reports no reachable vulnerability on Go 1.27.4. |
+| **Supply chain** | No third-party module in `go.mod`; `govulncheck` reports no reachable vulnerability on Go 1.27.5. |
 
 **Live, end to end** — in Docker, on the release image, driving a real
 Chrome with a WebAuthn virtual authenticator:
