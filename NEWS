@@ -18,6 +18,11 @@ Version 0.2.2
   holds a secret, change that secret where it was issued.  A secret in the
   path of an address is not hidden.  Present since 0.1.0.
 
+* Fixed: a hunt, a detection or a report running while events were being
+  stored could read half of the line being written and fail.  A reader now
+  waits for a line to be whole; a segment that is finished is read as
+  strictly as before, so a torn line there is still reported as damage.
+
 
 Version 0.2.1
 =============
