@@ -256,6 +256,12 @@ func recallSnaps(root string, st *guard.Store, n *lineage.Node) (map[string]reca
 	return out, nil
 }
 
+// drillKey names a tool of a server, by the server's address as the audit
+// log writes it, under one inverse spec.
+func drillKey(target, tool, spec string) string {
+	return audit.WithoutCredentials(target) + "\x00" + tool + "\x00" + spec
+}
+
 // recallJournal reads the proxy's journal of MCP calls (internal/inverse),
 // each entry with the digest the audit log holds for it and whether an
 // earlier recall ran its undo, and which entries' undo was ever tried.
@@ -276,7 +282,10 @@ func recallJournal(root string) ([]recall.Inverse, map[string]bool, error) {
 			for k, v := range e.Detail {
 				d[k] = v
 			}
-			drills[e.Detail["target"]+"\x00"+e.Detail["tool"]+"\x00"+e.Detail["spec_sha256"]] = d
+			// The log writes an address without its query, so both sides of
+			// this are the target as the log has it: a drill that failed is
+			// never missed for how its server's address was written.
+			drills[drillKey(e.Detail["target"], e.Detail["tool"], e.Detail["spec_sha256"])] = d
 		case "proxy.inverse":
 			digests[e.Detail["journal"]] = e.Detail["journal_sha256"]
 		case "recall.inverse":
@@ -305,7 +314,7 @@ func recallJournal(root string) ([]recall.Inverse, map[string]bool, error) {
 		for _, st := range e.Undo {
 			v.Steps = append(v.Steps, st.Tool)
 		}
-		v.Drill, v.DrillFailed = drillSays(drills[e.Target+"\x00"+e.Tool+"\x00"+e.Spec], time.Now())
+		v.Drill, v.DrillFailed = drillSays(drills[drillKey(e.Target, e.Tool, e.Spec)], time.Now())
 		out = append(out, v)
 	}
 	return out, attempted, nil

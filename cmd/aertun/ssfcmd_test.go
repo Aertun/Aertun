@@ -238,6 +238,44 @@ func TestADeadReceiverDoesNotStopTheKill(t *testing.T) {
 	}
 }
 
+// No secret an address carries reaches the audit log through a command: not
+// from a setting, whose old and new values are both recorded, and not from
+// the kill switch, which records the receiver it could not reach and the
+// error, and the error quotes the address.
+func TestNoCommandLogsTheSecretInAnAddress(t *testing.T) {
+	w = out.New(false)
+	root := registrySite(t, "watcher", auth.RoleViewer)
+	register(t, root, "watcher", "aertun_read")
+	asAdmin(t, root)
+	for _, args := range [][]string{
+		{"set", "siem.stream.url", "https://siem.example/ingest?token=firstSECRET"},
+		{"set", "siem.stream.url", "https://siem.example/ingest?token=secondSECRET"},
+		{"unset", "siem.stream.url"},
+	} {
+		if err := cmdConfig(root, args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configureSSF(t, root, "http://127.0.0.1:1/signals?sig=killSECRET")
+	if err := cmdAgent(root, []string{"disable", "watcher", "--why", "test"}); err != nil {
+		t.Fatal(err)
+	}
+	failed := oneAction(root, "ssf.transmit-failed")
+	if failed["receiver"] != "http://127.0.0.1:1/signals?…" || !strings.Contains(failed["error"], "127.0.0.1:1/signals?…") {
+		t.Errorf("the log should still say who was not told, and why: %v", failed)
+	}
+	if set := auditActions(root)["config.set"]; len(set) != 2 || set[1]["to"] != "https://siem.example/ingest?…" {
+		t.Errorf("the log should still say where the stream goes: %v", set)
+	}
+	raw, err := os.ReadFile(auditPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "SECRET") {
+		t.Errorf("the audit log holds a secret: %s", raw)
+	}
+}
+
 // TestDisablingWithNoReceiversSaysTransmittingIsOff: the default state, said
 // out loud so nobody believes partners are being told when they are not.
 func TestDisablingWithNoReceiversSaysTransmittingIsOff(t *testing.T) {
