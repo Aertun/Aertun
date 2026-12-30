@@ -43,15 +43,19 @@ import (
 //     by construction for what an agent does through it: every call passes
 //     the gate that writes it, so its silence needs no stretches;
 //   - inconclusive otherwise: nothing had seen the identity act, so nothing
-//     could show it stopped; a source went quiet for a stretch; or the
-//     period after the grace is shorter than MinRevocationPeriod.
+//     could show it stopped; a source went quiet for a stretch; a record
+//     naming it could not be read or told from a use; it had opened a
+//     session or made a credential nothing here can follow; or the period
+//     after the grace is shorter than MinRevocationPeriod.
 //
 // # What it does not cover
 //
 // Systems this program does not collect, and identities nobody declared: an
 // agent's identity in another system is joined only on the issuer and value
 // the operator declares for it, never guessed, because a guess puts one
-// principal's actions on another's record. An agent's own telemetry may
+// principal's actions on another's record. Nor what it started that runs as
+// somebody else: a machine, a function or a job it left behind acts under its
+// own identity, which is to be declared. An agent's own telemetry may
 // refute a revocation — it is the agent saying it still acts — but never
 // supports one, because an agent that stops reporting has not shown it
 // stopped acting.
@@ -91,7 +95,7 @@ const (
 
 var (
 	issuerShape    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
-	valueShape     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$`)
+	valueShape     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/+\[\]-]{0,127}$`)
 	connectorShape = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,63}$`)
 )
 
@@ -118,6 +122,13 @@ type RevocationSource struct {
 	Refused int `json:"refused"`
 	// Quiet is how many stretches of the period it delivered nothing in.
 	Quiet int `json:"quiet_stretches"`
+	// Unclear is how many records in the period may be a use and cannot be
+	// told from one: they name the identity and could not be read, or were
+	// not kept to ask, or do not say whether the act was refused.
+	Unclear int `json:"unclear,omitempty"`
+	// Unfollowed is how many sessions it opened, or credentials it made,
+	// before it was revoked that nothing here can recognise in use.
+	Unfollowed int `json:"unfollowed,omitempty"`
 	// Complete marks this program's own audit log: every act it records
 	// passes the gate that writes it, so its silence is evidence.
 	Complete bool `json:"complete,omitempty"`
@@ -131,6 +142,10 @@ type RevocationSource struct {
 // covers adds that it was listening throughout.
 func (s RevocationSource) watched() bool { return s.Before > 0 && !s.Account }
 func (s RevocationSource) covers() bool  { return s.watched() && (s.Complete || s.Quiet == 0) }
+
+// doubt reports whether a source, listening or not, holds something that
+// may be a use and cannot be told from one.
+func (s RevocationSource) doubt() bool { return s.Unclear+s.Unfollowed > 0 }
 
 // RevocationEvidence is what a revocation proof rests on.
 type RevocationEvidence struct {
@@ -352,6 +367,7 @@ func (ev *RevocationEvidence) wellFormed() error {
 		}
 		names[s.Source] = true
 		if s.Before < 0 || s.Uses < 0 || s.Refused < 0 || s.Quiet < 0 || s.Quiet > ev.Stretches ||
+			s.Unclear < 0 || s.Unfollowed < 0 ||
 			(s.Complete && (s.Account || s.Quiet != 0)) {
 			return fmt.Errorf("source %s's counts do not hold together", s.Source)
 		}
@@ -373,6 +389,9 @@ func (ev *RevocationEvidence) verdict() Verdict {
 	}
 	watched := 0
 	for _, s := range ev.Sources {
+		if s.doubt() {
+			return Inconclusive
+		}
 		if !s.watched() {
 			continue
 		}
@@ -452,8 +471,10 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 
 	watch := Check{Name: "sources-watching", Passed: true}
 	var parts []string
-	watched := 0
+	watched, quiet, unclear, unfollowed := 0, false, 0, 0
 	for _, s := range ev.Sources {
+		quiet = quiet || s.watched() && !s.covers()
+		unclear, unfollowed = unclear+s.Unclear, unfollowed+s.Unfollowed
 		switch {
 		case s.Account:
 			parts = append(parts, fmt.Sprintf("%s is its own account, which can refute and not support", s.Source))
@@ -482,9 +503,17 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 				"proven verdict needs", span(MinRevocationPeriod))
 		case watched == 0:
 			watch.Detail += "; nothing had seen it act, so nothing could show it stopped"
-		default:
+		case quiet:
 			watch.Detail += "; a source that had seen it act went quiet, so its silence then " +
 				"shows nothing"
+		}
+		if unclear > 0 {
+			watch.Detail += fmt.Sprintf("; %d record(s) naming it could not be read, or do not "+
+				"say whether it was refused, and any of them may be a use", unclear)
+		}
+		if unfollowed > 0 {
+			watch.Detail += fmt.Sprintf("; it had opened %d session(s) or credential(s) that "+
+				"nothing here can recognise in use", unfollowed)
 		}
 	}
 	return []Check{revoked, noUse, watch}

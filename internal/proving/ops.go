@@ -356,6 +356,7 @@ func readProof(src Source) func(ops.Call) (*ops.Answer, error) {
 				return ops.Object().With("source", ops.Ours(s.Source)).
 					With("seen_before", ops.Ours(s.Before)).With("uses", ops.Ours(s.Uses)).
 					With("refused", ops.Ours(s.Refused)).With("quiet_stretches", ops.Ours(s.Quiet)).
+					With("unclear", ops.Ours(s.Unclear)).With("unfollowed", ops.Ours(s.Unfollowed)).
 					With("complete", ops.Ours(s.Complete)).With("own_account", ops.Ours(s.Account))
 			})
 			identities := ops.ListOf(v.Identities, func(s string) *ops.Answer { return ops.Ours(s) })

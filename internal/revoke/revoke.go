@@ -60,6 +60,8 @@ func (w Window) stretch(at time.Time) int {
 
 type source struct {
 	before, uses, refused int
+	unclear, unfollowed   int
+	behind                bool
 	heard                 []bool
 	complete, account     bool
 }
@@ -77,14 +79,17 @@ type Watch struct {
 func New(w Window, identities []string) *Watch {
 	ids := map[string]string{}
 	for _, id := range identities {
-		ids[Principal(id)] = id
+		ids[key(id)] = id
 	}
 	return &Watch{w: w, ids: ids, sources: map[string]*source{}}
 }
 
 // Watched is the declared identity an actor is, and whether it is one.
 func (wa *Watch) Watched(actor string) (string, bool) {
-	id, ok := wa.ids[Principal(actor)]
+	if id, ok := wa.ids[fold(actor)]; ok {
+		return id, true
+	}
+	id, ok := wa.ids[fold(Principal(actor))]
 	return id, ok
 }
 
@@ -104,6 +109,18 @@ func (wa *Watch) Complete(name string) { wa.source(name).complete = true }
 // Account marks a source that is the subject's own account of itself, which
 // may refute a revocation and never supports one.
 func (wa *Watch) Account(name string) { wa.source(name).account = true }
+
+// Unclear marks n records in the period that may be the subject acting and
+// cannot be told from it.
+func (wa *Watch) Unclear(name string, n int) { wa.source(name).unclear += n }
+
+// Behind marks a source that has not been read to the end of the period:
+// what it saw last may not be here yet, so it was not listening to the end.
+func (wa *Watch) Behind(name string) { wa.source(name).behind = true }
+
+// Unfollowed marks n sessions or credentials the subject opened before it
+// was revoked that nothing read here can be recognised by.
+func (wa *Watch) Unfollowed(name string, n int) { wa.source(name).unfollowed += n }
 
 // Event is one event read: its source, its actor as issuer:value (empty when
 // it names none), when it happened, and whether the source says it was
@@ -139,7 +156,7 @@ func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
 func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 	var out []proof.RevocationSource
 	for name, s := range wa.sources {
-		if s.before+s.uses+s.refused == 0 && !s.complete {
+		if s.before+s.uses+s.refused+s.unclear+s.unfollowed == 0 && !s.complete {
 			continue
 		}
 		quiet := 0
@@ -149,9 +166,13 @@ func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 					quiet++
 				}
 			}
+			if s.behind {
+				quiet = max(quiet, 1)
+			}
 		}
 		out = append(out, proof.RevocationSource{Source: name, Before: s.before, Uses: s.uses,
-			Refused: s.refused, Quiet: quiet, Complete: s.complete, Account: s.account})
+			Refused: s.refused, Quiet: quiet, Unclear: s.unclear, Unfollowed: s.unfollowed,
+			Complete: s.complete, Account: s.account})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })
 	uses := append([]proof.RevocationUse{}, wa.uses...)

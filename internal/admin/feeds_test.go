@@ -76,3 +76,21 @@ func TestAddingAFeedShowsItsSecretOnce(t *testing.T) {
 		t.Error("an administrator could not switch a feed off")
 	}
 }
+
+// Adding GitHub asks for a name and says where the address goes. Its mapping
+// is known, so the screen does not ask for one.
+func TestAddingGitHubSaysWhereItsAddressGoes(t *testing.T) {
+	srv, token := setup(t)
+	f := wireFeeds(srv)
+	page := getPage(t, srv, "/security/feeds", token)
+	if strings.Contains(page, `data-for="webhook github"`) || !strings.Contains(page, `value="github"`) {
+		t.Error("the screen asks for GitHub's mapping, or does not offer GitHub")
+	}
+	w := postForm(t, srv, "/security/feeds/act", token, "do=add&kind=github&name=github")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Settings, Webhooks, Add webhook") {
+		t.Errorf("adding answered %d without saying where the address goes", w.Code)
+	}
+	if len(f.added) != 1 || f.added[0] != "github:github" {
+		t.Errorf("added %v", f.added)
+	}
+}

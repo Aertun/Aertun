@@ -40,8 +40,12 @@ func WithoutCredentials(s string) string {
 		for start > 0 && schemeByte(rest[start-1]) {
 			start--
 		}
+		// An apostrophe is a byte an address can hold, so it ends only one
+		// that another opened.
+		quoted := start > 0 && rest[start-1] == '\''
 		end := i + len("://")
-		for end < len(rest) && !endsAddress(rest[end]) {
+		for end < len(rest) && !endsAddress(rest[end]) && !(quoted && rest[end] == '\'') &&
+			!anotherFollows(rest[end:]) {
 			end++
 		}
 		b.WriteString(rest[:start])
@@ -115,9 +119,24 @@ func schemeByte(c byte) bool {
 }
 
 // endsAddress is a byte no address written in a sentence goes on past:
-// space and control characters, quotes and angle brackets.
+// space and control characters, double quotes and angle brackets.
 func endsAddress(c byte) bool {
-	return c <= ' ' || c == 0x7f || c == '"' || c == '\'' || c == '`' || c == '<' || c == '>'
+	return c <= ' ' || c == 0x7f || c == '"' || c == '`' || c == '<' || c == '>'
+}
+
+// anotherFollows reports whether s is a separator and then another address,
+// as in a setting that lists several with nothing but commas between. Read
+// as one, the first one's query hid the second whole, and a second with a
+// password in it was written as it came.
+func anotherFollows(s string) bool {
+	if s[0] != ',' && s[0] != ';' && s[0] != '|' {
+		return false
+	}
+	n := 1
+	for n < len(s) && schemeByte(s[n]) {
+		n++
+	}
+	return n > 1 && strings.HasPrefix(s[n:], "://")
 }
 
 // detailWithoutCredentials is d with WithoutCredentials applied to every

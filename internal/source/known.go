@@ -32,7 +32,7 @@ func Known() []Source {
 		// Endpoint and device: what is running, and on whose machine.
 		crowdstrikeDetections(), jamfEvents(),
 		// The software supply chain and what runs from it.
-		githubAudit(), kubernetesAudit(),
+		githubAudit(), githubWebhook(), kubernetesAudit(),
 		// Network and the edge.
 		cloudflareFirewall(),
 		// The applications the business actually keeps its data in.
@@ -62,7 +62,9 @@ func cloudTrail() Source {
 		// The ARN rather than the user name: a name is reused across
 		// accounts and an ARN is not, and workforce joins on what is
 		// unique.
-		Actor:   "userIdentity.arn",
+		Actor: "userIdentity.arn",
+		// AWS's own services act for themselves without an ARN.
+		Service: "userIdentity.invokedBy", Principal: "userIdentity.principalId",
 		Target:  "eventSource",
 		Message: "eventName",
 		// CloudTrail reports failure by the presence of an error code
@@ -77,7 +79,14 @@ func cloudTrail() Source {
 		Require: []string{"eventTime", "eventName", "userIdentity.arn"},
 		Keep: []string{"eventName", "eventSource", "awsRegion",
 			"errorCode", "recipientAccountId", "userIdentity.type",
-			"readOnly"},
+			"readOnly",
+			// Which key acted, and which key or session a call made: an
+			// identity that is stopped goes on in the sessions it opened,
+			// and only the key's id joins the two. An id is not a secret.
+			"userIdentity.accessKeyId as key_id",
+			"responseElements.credentials.accessKeyId as made_session",
+			"responseElements.accessKey.accessKeyId as made_key",
+			"responseElements.assumedRoleUser.arn as made_role"},
 		// Delivery is documented as typically within about fifteen
 		// minutes of an API call, and batches rather than streams.
 		Lateness: 15 * time.Minute,
@@ -355,6 +364,22 @@ func githubAudit() Source {
 		Require:  []string{"@timestamp", "actor", "action"},
 		Keep:     []string{"action", "repo", "org", "business", "actor_ip"},
 		Lateness: 5 * time.Minute,
+	}
+}
+
+// githubWebhook is what GitHub sends the moment something happens, which
+// every plan has and the audit log's API is not needed for. Its records are
+// the ones inbound.GitHubRecord makes of a delivery.
+func githubWebhook() Source {
+	return Source{
+		Issuer: "github", Tool: "GitHub", Stream: "webhook",
+		Class: telemetry.ClassAPIActivity, Activity: 1,
+		Time: "arrived", Layout: time.RFC3339Nano,
+		Actor: "actor", Target: "repo", Message: "what",
+		Require: []string{"arrived", "event"},
+		Keep: []string{"event", "action", "account", "repo", "sender_type",
+			"follows", "trigger", "delivery", "sha256"},
+		Lateness: time.Minute,
 	}
 }
 

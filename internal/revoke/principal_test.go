@@ -20,9 +20,11 @@ func TestAnAWSRoleIsOnePrincipal(t *testing.T) {
 		"aws:arn:aws:sts::999999999999:assumed-role/triage/run-1":              {"aws:arn:aws:iam::999999999999:role/triage", true},
 		"aws:arn:aws:iam::111122223333:user/triage":                            {"aws:arn:aws:iam::111122223333:user/triage", false},
 		"aws:arn:aws:sts::111122223333:federated-user/triage":                  {"aws:arn:aws:sts::111122223333:federated-user/triage", false},
-		"aws:arn:aws:sts::111122223333:assumed-role/triage":                    {"aws:arn:aws:sts::111122223333:assumed-role/triage", false},
+		"aws:arn:aws:sts::111122223333:assumed-role/triage":                    {role, false},
 		"aws:arn:aws:iam::111122223333:role/":                                  {"aws:arn:aws:iam::111122223333:role/", false},
 		"okta:arn:aws:sts::111122223333:assumed-role/triage/run-1":             {"okta:arn:aws:sts::111122223333:assumed-role/triage/run-1", false},
+		"aws:arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Admin_1a2b/dana@acme.example": {
+			"aws:arn:aws:iam::111122223333:role/AWSReservedSSO_Admin_1a2b", false},
 		"aws:": {"aws:", false},
 		"":     {"", false},
 	} {
