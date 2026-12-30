@@ -37,7 +37,9 @@ Version 0.2.2
 
 * Security: more ways a revocation proof said "proven" and should not have:
   - a call that failed for its own reasons, such as NoSuchBucketPolicy, was
-    counted as the credential being refused.  Only a refusal is one now;
+    counted as the credential being refused.  Only a refusal is one now,
+    and only of something the identity could do before: a key nobody
+    disabled is refused what it never could do as well;
   - a record the mapping could not read was passed over.  One of the
     identity's own systems, collected since the revocation, now makes it
     inconclusive;

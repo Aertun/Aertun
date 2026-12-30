@@ -148,7 +148,11 @@ func proofRevocation(root string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if back, ok := agentEnabledAfter(events, name, revokedAt); ok && back.Before(until) {
+		last := until
+		if *untilAt == "" {
+			last = now
+		}
+		if back, ok := agentEnabledAfter(events, name, revokedAt); ok && back.Before(last) {
 			return fmt.Errorf("%s was enabled again at %s, and what it did after that is not a "+
 				"use of a revoked agent: end the period before then (--until)", name,
 				back.Format(time.RFC3339))

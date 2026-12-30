@@ -126,7 +126,9 @@ type RevocationSource struct {
 	Quiet int `json:"quiet_stretches"`
 	// Unclear is how many records in the period may be a use and cannot be
 	// told from one: they name the identity and could not be read, or were
-	// not kept to ask, or do not say whether the act was refused.
+	// not kept to ask, or do not say whether the act was refused, or refused
+	// it something it had not done before, as a credential that still works
+	// is refused.
 	Unclear int `json:"unclear,omitempty"`
 	// Unfollowed is how many sessions it opened, or credentials it made,
 	// before it was revoked that nothing here can recognise in use.
@@ -519,8 +521,9 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 				"shows nothing"
 		}
 		if unclear > 0 {
-			watch.Detail += fmt.Sprintf("; %d record(s) naming it could not be read, or do not "+
-				"say whether it was refused, and any of them may be a use", unclear)
+			watch.Detail += fmt.Sprintf("; %d record(s) naming it leave open whether it was "+
+				"stopped: they could not be read, do not say whether it was refused, or refused "+
+				"it something it had not done before", unclear)
 		}
 		if unfollowed > 0 {
 			watch.Detail += fmt.Sprintf("; it had opened %d session(s) or credential(s) that "+

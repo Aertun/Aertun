@@ -389,6 +389,13 @@ var stops = []struct {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", opens("AssumeRole", opened("999900001111", "deploy", "ASIAFAR")))
 	}},
+	{"refused only what it never could do", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", failed("AccessDenied"), func(r map[string]any) {
+			r["eventName"], r["eventSource"] = "ListUsers", "iam.amazonaws.com"
+		})
+	}},
 	{"nobody had seen it", []string{benchUser}, unsure, func(b *stopBench) { b.busy(b.now) }},
 	{"one of two names never seen", []string{benchUser, "aws:arn:aws:iam::" + benchAccount + ":user/triage-old"}, unsigned,
 		func(b *stopBench) {
