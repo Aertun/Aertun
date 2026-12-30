@@ -1,6 +1,24 @@
 Aertun NEWS
 ***********
 
+Version 0.2.2
+=============
+
+* Security: an address is no longer written to the audit log with the
+  credentials it can hold.  A user and password, a query and a fragment are
+  each written as "…", in every detail and resource of every record; the
+  scheme, the host and the path stay.  Until now the log refused a detail
+  named like a secret and never looked at values, so `aertun config set
+  siem.stream.url` or `ssf.transmit.receivers`, on the command line or the
+  Settings screen, with a token in the address wrote the token to the log,
+  and so did a kill switch whose notice to such an address failed.  Anybody
+  who can read the log, and any SIEM it is streamed to, could read them.
+  Records already written are not changed, because the log cannot be
+  edited without showing it: if an address you gave one of these settings
+  holds a secret, change that secret where it was issued.  A secret in the
+  path of an address is not hidden.  Present since 0.1.0.
+
+
 Version 0.2.1
 =============
 

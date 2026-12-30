@@ -516,6 +516,9 @@ func (l *Log) Append(r Record) (*Event, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
 	}
+	// No address goes into the log with the credentials it can hold, whoever
+	// wrote the record (WithoutCredentials).
+	r.Resource, r.Detail = WithoutCredentials(r.Resource), detailWithoutCredentials(r.Detail)
 	p := &pending{r: r}
 	l.qmu.Lock()
 	l.queue = append(l.queue, p)
