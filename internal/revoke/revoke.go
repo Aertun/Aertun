@@ -11,7 +11,8 @@
 // value (internal/telemetry's ID, the pair the connectors write), and feeds
 // every event it reads, in any order. An event is the identity acting when
 // its actor is one of them, exactly; nothing looser, because a guess puts
-// one principal's actions on another's record.
+// one principal's actions on another's record. The one exception is an AWS
+// role, which every session of it is (Principal).
 //
 //   - Before the revocation, within the lookback, an act counts toward the
 //     source having seen the identity: that source is one whose silence
@@ -65,19 +66,26 @@ type source struct {
 
 // Watch accumulates what one revocation's sources showed.
 type Watch struct {
-	w       Window
-	ids     map[string]bool
+	w Window
+	// ids are the identities as they were declared, by who each one is.
+	ids     map[string]string
 	sources map[string]*source
 	uses    []proof.RevocationUse
 }
 
 // New starts a watch for the identities, each issuer:value.
 func New(w Window, identities []string) *Watch {
-	ids := map[string]bool{}
+	ids := map[string]string{}
 	for _, id := range identities {
-		ids[id] = true
+		ids[Principal(id)] = id
 	}
 	return &Watch{w: w, ids: ids, sources: map[string]*source{}}
+}
+
+// Watched is the declared identity an actor is, and whether it is one.
+func (wa *Watch) Watched(actor string) (string, bool) {
+	id, ok := wa.ids[Principal(actor)]
+	return id, ok
 }
 
 func (wa *Watch) source(name string) *source {
@@ -103,7 +111,7 @@ func (wa *Watch) Account(name string) { wa.source(name).account = true }
 func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
 	from := wa.w.From()
 	after := !at.Before(from) && at.Before(wa.w.Until)
-	acted := actor != "" && wa.ids[actor]
+	id, acted := wa.Watched(actor)
 	if !after && !acted {
 		return
 	}
@@ -117,7 +125,7 @@ func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
 		s.refused++
 	case after:
 		s.uses++
-		wa.uses = append(wa.uses, proof.RevocationUse{Source: name, Identity: actor, At: at})
+		wa.uses = append(wa.uses, proof.RevocationUse{Source: name, Identity: id, At: at})
 	case at.Before(wa.w.Revoked) && !at.Before(wa.w.Revoked.Add(-wa.w.Lookback)):
 		s.before++
 	}
