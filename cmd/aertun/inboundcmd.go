@@ -22,7 +22,7 @@ import (
 
 func inboundUsage() error {
 	return fmt.Errorf("usage: aertun inbound list | status NAME | add okta NAME | " +
-		"add webhook NAME --mapping ISSUER/STREAM [--github | --bearer] [--seal] | " +
+		"add github NAME | add webhook NAME --mapping ISSUER/STREAM [--github | --bearer] [--seal] | " +
 		"add ssf NAME --issuer URL --url https://YOUR-ADMIN [--alias okta] | " +
 		streamFeedUsage +
 		"connect NAME --client-id ID [--token-url URL] | verify NAME | " +

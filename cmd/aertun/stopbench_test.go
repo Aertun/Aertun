@@ -182,7 +182,8 @@ func (b *stopBench) arrive() {
 			}
 		}
 		if err := recordE(b.root, audit.Record{Action: "collect.file", Resource: "/collect/" + name,
-			Outcome: audit.Success, Detail: map[string]string{"missed": fmt.Sprint(st.Missed)}}); err != nil {
+			Outcome: audit.Success, Principal: "bench", Kind: audit.KindService,
+			Verified: true, Detail: map[string]string{"missed": fmt.Sprint(st.Missed)}}); err != nil {
 			b.t.Fatal(err)
 		}
 		appendAgentEvents(b.t, b.root, evs...)
