@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/inbound"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/telemetry"
@@ -47,6 +49,10 @@ type stopBench struct {
 	docs         map[string][]told
 	// args are what a case asks of the command beyond who and when.
 	args []string
+	// filed is that the records came in a file, imported when asked.
+	filed bool
+	// hookOn is what GitHub says its webhook is set on, when it says.
+	hookOn string
 }
 
 // told is one record and when it reached this program.
@@ -135,6 +141,7 @@ func (b *stopBench) githubAs(id string, at time.Time, event, login string, chang
 		"id": crc32.ChecksumIEEE([]byte(login))},
 		"organization": map[string]any{"login": "Acme"},
 		"repository":   map[string]any{"full_name": "Acme/shop", "owner": map[string]any{"login": "Acme"}}}
+	p["n"] = id
 	for _, c := range change {
 		c(p)
 	}
@@ -145,6 +152,9 @@ func (b *stopBench) githubAs(id string, at time.Time, event, login string, chang
 	h := http.Header{}
 	h.Set("X-GitHub-Event", event)
 	h.Set("X-GitHub-Delivery", id)
+	if b.hookOn != "" {
+		h.Set("X-GitHub-Hook-Installation-Target-Type", b.hookOn)
+	}
 	rec, err := inbound.GitHubRecord(h, body, at)
 	if err != nil {
 		b.t.Fatal(err)
@@ -156,19 +166,101 @@ func deployKey(action string) func(map[string]any) {
 	return func(p map[string]any) { p["action"], p["key"] = action, map[string]any{"id": 100} }
 }
 
+func call(name, service string) func(map[string]any) {
+	return func(r map[string]any) { r["eventName"], r["eventSource"] = name, service+".amazonaws.com" }
+}
+
+func asked(what map[string]any) func(map[string]any) {
+	return func(r map[string]any) { r["requestParameters"] = what }
+}
+
+func answered(what map[string]any) func(map[string]any) {
+	return func(r map[string]any) { r["responseElements"] = what }
+}
+
+func account(id string) func(map[string]any) {
+	return func(r map[string]any) { r["recipientAccountId"] = id }
+}
+
+func noARN(r map[string]any) {
+	u := r["userIdentity"].(map[string]any)
+	u["principalArn"] = u["arn"]
+	delete(u, "arn")
+}
+
+// kind makes a record's actor one AWS gives no ARN.
+func kind(fields map[string]any) func(map[string]any) {
+	return func(r map[string]any) { r["userIdentity"] = fields }
+}
+
+func signInFailed(r map[string]any) {
+	r["eventName"], r["eventSource"], r["errorMessage"] = "ConsoleLogin", "signin.amazonaws.com", "Failed authentication"
+	r["responseElements"] = map[string]any{"ConsoleLogin": "Failure"}
+}
+
+func again(action string, started time.Time) func(map[string]any) {
+	return func(p map[string]any) {
+		p["action"], p["workflow_run"] = action, map[string]any{"id": 77, "event": "workflow_dispatch", "run_attempt": 2,
+			"run_started_at": started.Format(time.RFC3339), "actor": map[string]any{"login": "dana"},
+			"triggering_actor": map[string]any{"login": "triage-bot"}}
+	}
+}
+
+func app(id int, slug string) func(map[string]any) {
+	return func(p map[string]any) {
+		p["action"], p["check_run"] = "completed", map[string]any{"app": map[string]any{"id": id, "slug": slug}}
+	}
+}
+
+const farAccount = "999900001111"
+
+func (b *stopBench) entra(at time.Time, who string, code int) {
+	b.tell("entra/signin", at, map[string]any{"id": fmt.Sprint(b.rng.Uint64()), "createdDateTime": at.UTC().Format(time.RFC3339),
+		"userId": who, "appDisplayName": "Portal", "status": map[string]any{"errorCode": code}})
+}
+
+func (b *stopBench) busyEntra(until time.Time) {
+	for at := b.revoked.Add(-3 * time.Hour); at.Before(until); at = at.Add(13 * time.Minute) {
+		b.entra(at, "u-9", 0)
+	}
+}
+
 func (b *stopBench) busyGitHub(until time.Time) {
 	for at := b.revoked.Add(-3 * time.Hour); at.Before(until); at = at.Add(time.Duration(5+b.rng.IntN(15)) * time.Minute) {
 		b.github(at, "issues", "somebody-else")
 	}
 }
 
+// realKeys are key ids of the length AWS gives one: shorter, and this
+// program would not take one for what it is.
+var realKeys = regexp.MustCompile(`"(AKIA|ASIA)([A-Z0-9]+)"`)
+
+func withRealKeys(t *testing.T, doc any) any {
+	t.Helper()
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = realKeys.ReplaceAllFunc(raw, func(m []byte) []byte {
+		return []byte(`"` + (strings.Trim(string(m), `"`) + strings.Repeat("Q", 20))[:20] + `"`)
+	})
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 // arrive stores what was told, in the order it came, some of it twice.
 func (b *stopBench) arrive() {
 	b.t.Helper()
-	for _, dir := range []string{spoolDir(b.root), filepath.Join(b.root, "deadletter")} {
+	for _, dir := range []string{spoolDir(b.root), deadLetters(b.root).Dir} {
 		if err := os.RemoveAll(dir); err != nil {
 			b.t.Fatal(err)
 		}
+	}
+	if err := deadLetters(b.root).Begin(b.now.AddDate(-1, 0, 0)); err != nil {
+		b.t.Fatal(err)
 	}
 	for name, docs := range b.docs {
 		src, err := findSource(b.root, name)
@@ -177,16 +269,30 @@ func (b *stopBench) arrive() {
 		}
 		b.rng.Shuffle(len(docs), func(i, j int) { docs[i], docs[j] = docs[j], docs[i] })
 		var evs []telemetry.Event
-		var st collectStatus
+		missed := 0
 		for _, d := range docs {
+			doc := withRealKeys(b.t, d.doc)
+			if b.filed {
+				d.at = b.now
+			}
 			for range 1 + b.rng.IntN(5)/4 {
-				before := len(st.refused)
-				got, _ := mapRecords(src, []any{d.doc}, &st, nil, d.at)
+				var st collectStatus
+				got, _ := mapRecords(src, []any{doc}, &st, nil, d.at)
 				evs = append(evs, got...)
-				if err := deadLetters(b.root).Add(name, st.refused[before:], d.at); err != nil {
+				missed += st.Missed
+				if err := deadLetters(b.root).Add(name, st.refused, d.at); err != nil {
 					b.t.Fatal(err)
 				}
 			}
+		}
+		act := "collect.run"
+		if b.filed {
+			act = "collect.file"
+		}
+		if err := recordE(b.root, audit.Record{Action: act, Resource: "/collect/" + name,
+			Outcome: audit.Success, Principal: "bench", Kind: audit.KindService,
+			Verified: true, Detail: map[string]string{"missed": fmt.Sprint(missed)}}); err != nil {
+			b.t.Fatal(err)
 		}
 		appendAgentEvents(b.t, b.root, evs...)
 	}
@@ -238,7 +344,9 @@ var stops = []struct {
 		b.github(b.revoked.Add(20*time.Minute), "workflow_run", "triage-bot", func(p map[string]any) {
 			p["action"], p["workflow_run"] = "completed", map[string]any{"event": "push"}
 		})
-		b.github(b.revoked.Add(20*time.Minute), "check_suite", "triage-bot", func(p map[string]any) { p["action"] = "completed" })
+		b.github(b.revoked.Add(20*time.Minute), "check_suite", "triage-bot", func(p map[string]any) {
+			p["action"], p["check_suite"] = "completed", map[string]any{}
+		})
 	}},
 	{"one person of a shared sign-in role", []string{"aws:arn:aws:sts::" + benchAccount +
 		":assumed-role/AWSReservedSSO_Dev_1a2b/dana@acme.example"}, yes, func(b *stopBench) {
@@ -300,7 +408,7 @@ var stops = []struct {
 			opens("AssumeRole", opened(benchAccount, "deploy", "ASIADEPLOY")))
 		b.aws(b.revoked.Add(2*time.Hour), "arn:aws:sts::"+benchAccount+":assumed-role/deploy/s", "ASIADEPLOY")
 	}},
-	{"a key it made for somebody else", []string{benchUser}, no, func(b *stopBench) {
+	{"a key it made for somebody else", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE",
 			opens("CreateAccessKey", map[string]any{"accessKey": map[string]any{"accessKeyId": "AKIAPLANTED"}}))
@@ -341,7 +449,7 @@ var stops = []struct {
 			p["sender"].(map[string]any)["id"] = crc32.ChecksumIEEE([]byte("triage-bot"))
 		})
 	}},
-	{"a key it made for somebody else three weeks ago", []string{benchUser}, no, func(b *stopBench) {
+	{"a key it made for somebody else three weeks ago", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-21*24*time.Hour), userARN, "AKIAONE",
 			opens("CreateAccessKey", map[string]any{"accessKey": map[string]any{"accessKeyId": "AKIAPLANTED"}}))
@@ -422,6 +530,224 @@ var stops = []struct {
 		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", failed("AccessDenied"), func(r map[string]any) {
 			r["eventName"], r["eventSource"] = "ListUsers", "iam.amazonaws.com"
 		})
+	}},
+	{"a user that stopped, and pods signing in all day", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		for i := range 1100 {
+			b.aws(b.revoked.Add(-time.Hour+time.Duration(i)*12*time.Second), "", "",
+				opens("AssumeRoleWithWebIdentity", opened(benchAccount, "pods", fmt.Sprintf("ASIAPOD%d", i))),
+				kind(map[string]any{"type": "WebIdentityUser", "userName": "system:serviceaccount:a:b",
+					"principalId": "arn:aws:iam::" + benchAccount + ":oidc-provider/x:sts:system"}))
+		}
+	}},
+	{"somebody failing to sign in under its name", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(time.Hour), userARN, "", signInFailed)
+		b.aws(b.revoked.Add(2*time.Hour), userARN, "", signInFailed, kind(map[string]any{"type": "IAMUser",
+			"principalId": principalID(userARN), "accountId": benchAccount, "accessKeyId": "", "userName": "triage"}))
+	}},
+	{"a sign-in recorded where nobody works", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(-26*time.Hour), userARN, "", call("ConsoleLogin", "signin"), in("eu-north-1"),
+			answered(map[string]any{"ConsoleLogin": "Success"}))
+	}},
+	{"refused something new after the period", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(3*time.Hour), userARN, "AKIAONE", failed("AccessDenied"), call("ListUsers", "iam"))
+		b.args = []string{"--until", b.revoked.Add(2 * time.Hour).Format(time.RFC3339)}
+	}},
+	{"a login it made for a new joiner, who chose their own password", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		joiner := map[string]any{"userName": "newjoiner"}
+		b.aws(b.revoked.Add(-10*24*time.Hour), userARN, "AKIAONE", opens("CreateLoginProfile", nil), asked(joiner))
+		b.aws(b.revoked.Add(-9*24*time.Hour), "arn:aws:iam::"+benchAccount+":user/newjoiner", "", call("ChangePassword", "iam"))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+	}},
+	{"a refusal SNS spells its own way", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("ListTopics", "sns"))
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", call("ListTopics", "sns"), failed("AuthorizationError"))
+	}},
+	{"a run started again before the stop, finishing after", []string{"github:triage-bot"}, yes, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.github(b.revoked.Add(20*time.Minute), "workflow_run", "triage-bot", again("completed", b.revoked.Add(-time.Minute)))
+	}},
+	{"a session into an account that was listening", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", opens("AssumeRole", opened(farAccount, "deploy", "ASIAFAR")))
+		b.busy(b.now, account(farAccount))
+	}},
+	{"a person of another provider that stopped", []string{"entra:u-1"}, yes, func(b *stopBench) {
+		b.busyEntra(b.now)
+		b.entra(b.revoked.Add(-time.Hour), "u-1", 0)
+		b.entra(b.revoked.Add(time.Hour), "u-1", 50057)
+		b.entra(b.revoked.Add(2*time.Hour), "u-1", 50126)
+	}},
+
+	{"a run it started again after the stop", []string{"github:triage-bot"}, no, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		at := b.revoked.Add(2 * time.Hour)
+		b.github(at.Add(time.Second), "workflow_run", "triage-bot", again("in_progress", at))
+		b.github(at.Add(time.Minute), "workflow_run", "triage-bot", again("completed", at))
+	}},
+	{"an app writing with a person's token", []string{benchBot}, no, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "issue_comment", "triage[bot]")
+		b.github(b.revoked.Add(2*time.Hour), "issue_comment", "dana", func(p map[string]any) {
+			p["comment"] = map[string]any{"performed_via_github_app": map[string]any{"slug": "triage"}}
+		})
+	}},
+	{"an app renamed since, still writing checks", []string{benchBot}, no, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "check_run", "somebody-else", app(5, "triage"))
+		b.github(b.revoked.Add(2*time.Hour), "check_run", "somebody-else", app(5, "build-7"))
+	}},
+	{"a push whose header was changed on the way", []string{"github:triage-bot"}, no, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.github(b.revoked.Add(2*time.Hour), "workflow_job", "triage-bot")
+	}},
+	{"a role another account names by its id alone", []string{benchRole}, no, func(b *stopBench) {
+		b.busy(b.now)
+		b.busy(b.now, account(farAccount))
+		b.aws(b.revoked.Add(-time.Hour), role("run-1"), "ASIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), "", "", account(farAccount), kind(map[string]any{"type": "AWSAccount",
+			"principalId": principalID(role("run-9")), "accountId": benchAccount}))
+	}},
+
+	{"a deploy key it made, deleted hours after the stop", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "deploy_key", "triage-bot", deployKey("created"))
+		b.github(b.revoked.Add(3*time.Hour), "deploy_key", "dana", deployKey("deleted"))
+	}},
+	{"a deploy key it made, deleted after the period", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "deploy_key", "triage-bot", deployKey("created"))
+		b.github(b.now.Add(-10*time.Minute), "deploy_key", "dana", deployKey("deleted"))
+		b.args = []string{"--until", b.revoked.Add(2 * time.Hour).Format(time.RFC3339)}
+	}},
+	{"a role still given out, to a person", []string{benchRole}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), role("run-1"), "ASIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), otherARN, "AKIAOTHER", opens("AssumeRole", opened(benchAccount, "triage", "ASIANEW")))
+	}},
+	{"a role still given out, by an AWS service", []string{benchRole}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), role("run-1"), "ASIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), "", "", opens("AssumeRole", opened(benchAccount, "triage", "ASIANEW")),
+			kind(map[string]any{"type": "AWSService", "invokedBy": "lambda.amazonaws.com"}))
+	}},
+	{"a session into an account heard once", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", opens("AssumeRole", opened(farAccount, "deploy", "ASIAFAR")))
+		b.aws(b.revoked.Add(6*time.Minute), "arn:aws:iam::"+farAccount+":user/x", "AKIAX", account(farAccount))
+	}},
+	{"a session into an account of which one region went silent", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", opens("AssumeRole", opened(farAccount, "deploy", "ASIAFAR")))
+		b.aws(b.revoked.Add(-30*time.Minute), "arn:aws:iam::"+farAccount+":user/x", "AKIAX", account(farAccount))
+		b.busy(b.now, in("eu-west-1"), account(farAccount))
+	}},
+	{"root taken on in an account not collected", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Minute), userARN, "AKIAONE", asked(map[string]any{"targetPrincipal": farAccount}),
+			opens("AssumeRoot", map[string]any{"credentials": map[string]any{"accessKeyId": "ASIAROOT"}}))
+	}},
+	{"refused by another service what this one allowed", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("DescribeClusters", "eks"))
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", call("DescribeClusters", "redshift"), failed("AccessDenied"))
+	}},
+	{"refused a bucket it never had, allowed another", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		mine, payroll := asked(map[string]any{"bucketName": "mine"}), asked(map[string]any{"bucketName": "payroll"})
+		b.aws(b.revoked.Add(-2*time.Hour), userARN, "AKIAONE", call("GetObject", "s3"), mine)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("GetObject", "s3"), payroll, failed("AccessDenied"))
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", call("GetObject", "s3"), payroll, failed("AccessDenied"))
+	}},
+	{"refused before the stop what it was once allowed", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-3*time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", failed("AccessDenied"))
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", failed("AccessDenied"))
+	}},
+	{"moved to another region in the grace, silent since", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(2*time.Minute), userARN, "AKIAONE", in("eu-west-1"))
+	}},
+	{"a second name seen only in the grace, its system silent since", []string{benchUser, "github:triage-bot"}, unsure,
+		func(b *stopBench) {
+			b.busy(b.now)
+			b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+			b.github(b.revoked.Add(2*time.Minute), "push", "triage-bot")
+		}},
+	{"a file that ends long before it was imported", []string{benchUser}, unsure, func(b *stopBench) {
+		b.filed = true
+		b.busy(b.now.Add(-110 * time.Minute))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.now.Add(-111*time.Minute), otherARN, "AKIAOTHER")
+	}},
+	{"another user's password reset", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("UpdateLoginProfile", "iam"), asked(map[string]any{"userName": "backup"}))
+	}},
+	{"a service's own credential made for another user", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("CreateServiceSpecificCredential", "iam"),
+			asked(map[string]any{"userName": "backup", "serviceName": "bedrock.amazonaws.com"}))
+	}},
+	{"its repository's own webhook silent, another's busy", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.hookOn = "repository"
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot", func(p map[string]any) {
+			p["repository"] = map[string]any{"full_name": "Acme/payments", "owner": map[string]any{"login": "Acme"}}
+		})
+	}},
+	{"its organisation's audit log silent, another's busy", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		rec := func(at time.Time, who, org string) {
+			b.tell("github/audit", at, map[string]any{"@timestamp": at.UnixMilli(), "actor": who, "action": "git.push",
+				"org": org, "repo": org + "/x", "_document_id": fmt.Sprint(b.rng.Uint64())})
+		}
+		for at := b.revoked.Add(-3 * time.Hour); at.Before(b.now); at = at.Add(11 * time.Minute) {
+			rec(at, "somebody-else", "Acme")
+		}
+		rec(b.revoked.Add(-time.Hour), "triage-bot", "Acme-Labs")
+	}},
+	{"a record with an empty name", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), userARN, "AKIAONE", func(r map[string]any) { r["userIdentity"].(map[string]any)["arn"] = "" })
+	}},
+	{"a password that still works, stopped at the second factor", []string{"entra:u-1"}, unsure, func(b *stopBench) {
+		b.busyEntra(b.now)
+		b.entra(b.revoked.Add(-time.Hour), "u-1", 0)
+		b.entra(b.revoked.Add(2*time.Hour), "u-1", 50076)
+	}},
+	{"a push GitHub could only deliver after the stop", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.github(b.revoked.Add(2*time.Hour), "push", "triage-bot", func(p map[string]any) {
+			p["repository"].(map[string]any)["pushed_at"] = b.revoked.Add(-2 * time.Hour).Unix()
+		})
+	}},
+	{"a webhook gone, an old message of it sent over and over", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.revoked.Add(10 * time.Minute))
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		for at := b.revoked.Add(20 * time.Minute); at.Before(b.now); at = at.Add(25 * time.Minute) {
+			b.github(at, "issues", "somebody-else", func(p map[string]any) { p["n"] = 1 })
+		}
+	}},
+	{"its own old push sent again under another delivery's name", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot", func(p map[string]any) { p["n"] = 1 })
+		b.github(b.revoked.Add(2*time.Hour), "push", "triage-bot", func(p map[string]any) { p["n"] = 1 })
 	}},
 	{"nobody had seen it", []string{benchUser}, unsure, func(b *stopBench) { b.busy(b.now) }},
 	{"one of two names never seen", []string{benchUser, "aws:arn:aws:iam::" + benchAccount + ":user/triage-old"}, unsigned,

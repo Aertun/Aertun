@@ -65,6 +65,11 @@ func cloudTrail() Source {
 		Actor: "userIdentity.arn",
 		// AWS's own services act for themselves without an ARN.
 		Service: "userIdentity.invokedBy", Principal: "userIdentity.principalId",
+		// A pod's web identity, a person's SAML sign-in and a caller from
+		// another account have a principal and no ARN here.
+		Elsewhere: &Elsewhere{Kind: "userIdentity.type",
+			Kinds:  []string{"WebIdentityUser", "SAMLUser", "AWSAccount"},
+			Actors: []string{"userIdentity.principalId", "userIdentity.accountId"}},
 		Target:  "eventSource",
 		Message: "eventName",
 		// CloudTrail reports failure by the presence of an error code
@@ -87,12 +92,20 @@ func cloudTrail() Source {
 			"userIdentity.principalId as user_id",
 			"responseElements.credentials.accessKeyId as made_session",
 			"responseElements.accessKey.accessKeyId as made_key",
-			"responseElements.assumedRoleUser.arn as made_role"},
+			"responseElements.assumedRoleUser.arn as made_role",
+			// Whose credential a call made, and in which account.
+			"requestParameters.userName as made_for",
+			"requestParameters.targetPrincipal as made_in",
+			// A failed console sign-in has no error code: this says so.
+			"responseElements.ConsoleLogin as signin"},
+		// A refusal shows a stop holding only when the very same was
+		// allowed before.
+		Digests: []string{"requestParameters as request"},
 		// Delivery is documented as typically within about fifteen
 		// minutes of an API call, and batches rather than streams.
 		Lateness: 15 * time.Minute,
 		LeavesOut: "acts on the data itself, such as reading an object, unless the trail " +
-			"records data events",
+			"records data events, or that a program left running under another role is its doing",
 	}
 }
 
@@ -381,9 +394,11 @@ func githubWebhook() Source {
 		Actor: "actor", Target: "repo", Message: "what",
 		Require: []string{"arrived", "event"},
 		Keep: []string{"event", "action", "account", "repo", "sender_type",
-			"follows", "trigger", "delivery", "sha256", "actor_id", "deploy_key"},
-		Lateness:  time.Minute,
-		LeavesOut: "clones and fetches",
+			"follows", "trigger", "delivery", "sha256", "actor_id", "deploy_key",
+			"via", "app_id", "acted_at", "said_at", "same_act", "hook_repo"},
+		Lateness: time.Minute,
+		LeavesOut: "clones and fetches, events the webhook is not set to send, or a delivery " +
+			"that failed while this program could not be reached",
 	}
 }
 

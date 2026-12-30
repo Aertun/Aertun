@@ -59,12 +59,13 @@ func (w Window) stretch(at time.Time) int {
 }
 
 type source struct {
-	before, uses, refused int
-	unclear, unfollowed   int
-	behind                bool
-	leavesOut             string
-	heard                 []bool
-	complete, account     bool
+	before, grace, uses, refused int
+	unclear, unfollowed          int
+	followed                     bool
+	behind                       bool
+	leavesOut                    string
+	heard                        []bool
+	complete, account            bool
 }
 
 // Watch accumulates what one revocation's sources showed.
@@ -74,6 +75,7 @@ type Watch struct {
 	ids     map[string]string
 	sources map[string]*source
 	uses    []proof.RevocationUse
+	inGrace time.Time
 }
 
 // New starts a watch for the identities, each issuer:value.
@@ -126,10 +128,23 @@ func (wa *Watch) LeavesOut(name, what string) { wa.source(name).leavesOut = what
 // was revoked that nothing read here can be recognised by.
 func (wa *Watch) Unfollowed(name string, n int) { wa.source(name).unfollowed += n }
 
+// Followed marks a source a session of the subject's leads to: its silence
+// has to be shown even when it never saw the subject.
+func (wa *Watch) Followed(name string) { wa.source(name).followed = true }
+
+// InGrace is the last act in the grace, zero when there was none.
+func (wa *Watch) InGrace() time.Time { return wa.inGrace }
+
 // Event is one event read: its source, its actor as issuer:value (empty when
 // it names none), when it happened, and whether the source says it was
 // refused or failed.
 func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
+	wa.EventBy(name, actor, "", at, refused)
+}
+
+// EventBy is Event for an act done with what the identity had opened: by is
+// who the record names.
+func (wa *Watch) EventBy(name, actor, by string, at time.Time, refused bool) {
 	from := wa.w.From()
 	after := !at.Before(from) && at.Before(wa.w.Until)
 	id, acted := wa.Watched(actor)
@@ -146,9 +161,14 @@ func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
 		s.refused++
 	case after:
 		s.uses++
-		wa.uses = append(wa.uses, proof.RevocationUse{Source: name, Identity: id, At: at})
+		wa.uses = append(wa.uses, proof.RevocationUse{Source: name, Identity: id, By: by, At: at})
 	case at.Before(wa.w.Revoked) && !at.Before(wa.w.Revoked.Add(-wa.w.Lookback)):
 		s.before++
+	case !at.Before(wa.w.Revoked) && at.Before(from) && !refused:
+		s.grace++
+		if at.After(wa.inGrace) {
+			wa.inGrace = at
+		}
 	}
 }
 
@@ -160,7 +180,7 @@ func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
 func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 	var out []proof.RevocationSource
 	for name, s := range wa.sources {
-		if s.before+s.uses+s.refused+s.unclear+s.unfollowed == 0 && !s.complete {
+		if s.before+s.grace+s.uses+s.refused+s.unclear+s.unfollowed == 0 && !s.complete && !s.followed {
 			continue
 		}
 		quiet := 0
@@ -174,7 +194,7 @@ func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 				quiet = max(quiet, 1)
 			}
 		}
-		out = append(out, proof.RevocationSource{Source: name, Before: s.before, Uses: s.uses,
+		out = append(out, proof.RevocationSource{Source: name, Before: s.before, Grace: s.grace, Followed: s.followed, Uses: s.uses,
 			Refused: s.refused, Quiet: quiet, Unclear: s.unclear, Unfollowed: s.unfollowed,
 			Complete: s.complete, Account: s.account, LeavesOut: s.leavesOut})
 	}

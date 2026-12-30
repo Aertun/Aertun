@@ -61,6 +61,7 @@ var proofKinds = map[string]string{
 	proof.PredicateTriage:         "triage",
 	proof.PredicateEvidence:       "evidence",
 	proof.PredicateRevocation:     "revocation",
+	proof.PredicateRevocationV1:   "revocation",
 	proof.PredicateClock:          "clock",
 	proof.PredicateBreachScope:    "breach-scope",
 	proof.PredicateVEXRecord:      "vex-record",
