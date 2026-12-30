@@ -4,6 +4,23 @@ Aertun NEWS
 Unreleased
 ==========
 
+* Security: `aertun proof revocation` no longer signs "proven" for an AWS
+  role that came back.  AWS gives every use of a role a new name, and the
+  proof matched names exactly, so a role stopped under one session and seen
+  acting under the next was taken for a stranger.  Watch the role
+  (`--identity aws:arn:aws:iam::ACCOUNT:role/NAME`): every session of it now
+  counts as it, and one session on its own is refused with the role to name
+  instead.  Sessions an identity made for another role or user before it was
+  stopped are still not followed: name those with --identity as well.  A
+  proof made for a single session of a role should be made again.
+
+* Security: a revocation proof covers only the time whose records can have
+  arrived.  It ran up to the moment it was made, though a source such as
+  CloudTrail may deliver a quarter of an hour late, so a use in the last
+  minutes was missed and "proven" was signed over them.  The period now ends
+  that much earlier by default, and a later --until is refused with the time
+  to use.
+
 * Security: an address is no longer written to the audit log with the
   credentials it can hold.  A user and password, a query and a fragment are
   each written as "…", in every detail and resource of every record; the

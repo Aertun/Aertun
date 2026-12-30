@@ -13,6 +13,7 @@ import (
 	"github.com/aertun/aertun/internal/mcp"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/proofstore"
+	"github.com/aertun/aertun/internal/source"
 	"github.com/aertun/aertun/internal/telemetry"
 )
 
@@ -193,5 +194,87 @@ func TestAUseASourceCannotNameStopsTheProof(t *testing.T) {
 		"--at", revoked.Format(time.RFC3339)})
 	if err == nil || !strings.Contains(err.Error(), "cannot name it") {
 		t.Errorf("%v", err)
+	}
+}
+
+// awsAct is CloudTrail's record of a principal acting, through the mapping a
+// deployment uses.
+func awsAct(t *testing.T, at time.Time, arn string) telemetry.Event {
+	t.Helper()
+	s, ok := source.Find("aws", "cloudtrail")
+	if !ok {
+		t.Fatal("there is no CloudTrail mapping")
+	}
+	e, missed := s.Map(map[string]any{"eventTime": at.Format(time.RFC3339), "eventName": "ListRoles",
+		"eventSource": "iam.amazonaws.com", "userIdentity": map[string]any{"arn": arn}})
+	if len(missed) > 0 {
+		t.Fatal(missed)
+	}
+	e.Received = at
+	return e
+}
+
+// A stopped AWS role that comes back does so under another session name.
+// It is the same role, and the stop did not hold.
+func TestARoleBackUnderAnotherSessionRefutesTheStop(t *testing.T) {
+	root := reconcileSite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	revoked := now.Add(-3 * time.Hour)
+	const (
+		role    = "aws:arn:aws:iam::111122223333:role/agents/triage"
+		session = "arn:aws:sts::111122223333:assumed-role/triage/"
+	)
+	var evs []telemetry.Event
+	for at := revoked; at.Before(now); at = at.Add(20 * time.Minute) {
+		evs = append(evs, awsAct(t, at, "arn:aws:iam::111122223333:user/somebody-else"))
+	}
+	evs = append(evs, awsAct(t, revoked.Add(-time.Hour), session+"run-1"))
+	appendAgentEvents(t, root, evs...)
+	st, err := revocationProof(t, root, "--identity", role, "--at", revoked.Format(time.RFC3339))
+	if err != nil || st.Predicate.Verdict != proof.Proven || st.Predicate.Revocation.Sources[0].Before != 1 {
+		t.Fatalf("a role that stopped: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
+	}
+
+	appendAgentEvents(t, root, awsAct(t, revoked.Add(2*time.Hour), session+"run-2"))
+	st, err = revocationProof(t, root, "--identity", role, "--at", revoked.Format(time.RFC3339))
+	if err == nil || st.Predicate.Verdict != proof.Refuted || st.Predicate.Revocation.Uses != 1 {
+		t.Fatalf("a role that came back: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
+	}
+
+	// One session is not something to prove stopped, and the refusal says
+	// what is.
+	key, _ := signingFiles(t)
+	err = cmdProof(root, []string{"revocation", "--key", key, "--identity", "aws:" + session + "run-1",
+		"--at", revoked.Format(time.RFC3339)})
+	if err == nil || !strings.Contains(err.Error(), "--identity aws:arn:aws:iam::111122223333:role/triage") {
+		t.Errorf("a session was watched alone: %v", err)
+	}
+}
+
+// A proof never covers the minutes whose records are still on their way.
+func TestAProofEndsBeforeWhatHasNotArrived(t *testing.T) {
+	root := reconcileSite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	revoked := now.Add(-3 * time.Hour)
+	const user = "arn:aws:iam::111122223333:user/triage"
+	evs := []telemetry.Event{awsAct(t, revoked.Add(-time.Hour), user)}
+	for at := revoked; at.Before(now); at = at.Add(20 * time.Minute) {
+		evs = append(evs, awsAct(t, at, "arn:aws:iam::111122223333:user/somebody-else"))
+	}
+	appendAgentEvents(t, root, evs...)
+	args := []string{"--identity", "aws:" + user, "--at", revoked.Format(time.RFC3339)}
+	st, err := revocationProof(t, root, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until, err := time.Parse(time.RFC3339Nano, st.Predicate.Revocation.Until)
+	if err != nil || time.Since(until) < 15*time.Minute {
+		t.Errorf("the period ends at %v, inside the quarter of an hour CloudTrail may take (%v)", until, err)
+	}
+	key, _ := signingFiles(t)
+	err = cmdProof(root, append([]string{"revocation", "--key", key, "--until",
+		now.Add(-time.Minute).Format(time.RFC3339)}, args...))
+	if err == nil || !strings.Contains(err.Error(), "may not be here yet") {
+		t.Errorf("a period ending a minute ago was taken: %v", err)
 	}
 }
