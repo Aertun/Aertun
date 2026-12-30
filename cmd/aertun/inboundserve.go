@@ -897,14 +897,26 @@ func (s *inboundServer) webhook(w http.ResponseWriter, r *http.Request, f inboun
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	docs, err := inbound.Records(body)
+	at := s.now().UTC()
+	var docs []any
+	if f.Kind == inbound.GitHub && (f.Mapping == githubSource || f.Mapping == "github/audit") {
+		// A feed added when github/audit was the mapping to name has read
+		// nothing since: the audit log is not what a webhook delivers.
+		f.Mapping = githubSource
+		var rec map[string]any
+		if rec, err = inbound.GitHubRecord(r.Header, body, at); err == nil {
+			docs = []any{rec}
+		}
+	} else {
+		docs, err = inbound.Records(body)
+	}
 	if err != nil {
 		s.seen.Forget(f.Name + ":" + id)
 		s.refused(f.Name, err.Error())
 		http.Error(w, "the body is not JSON records", http.StatusBadRequest)
 		return
 	}
-	if err := s.accept(pushed{feed: f, docs: docs, at: s.now().UTC()}); err != nil {
+	if err := s.accept(pushed{feed: f, docs: docs, at: at}); err != nil {
 		s.seen.Forget(f.Name + ":" + id)
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return

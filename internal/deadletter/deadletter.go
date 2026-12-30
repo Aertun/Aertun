@@ -67,6 +67,9 @@ type counts struct {
 	// those not kept or later trimmed.
 	Refused map[string]int `json:"refused"`
 	Dropped int            `json:"dropped"`
+	// Taken counts, by the day each was refused, the records a replay has
+	// since stored as events.
+	Taken map[string]int `json:"taken,omitempty"`
 }
 
 func (s Store) base(source string) string {
@@ -159,6 +162,7 @@ func (s Store) Add(source string, refused []Refused, now time.Time) error {
 	for d := range c.Refused {
 		if t, err := time.Parse("2006-01-02", d); err != nil || now.Sub(t) > CountDays*24*time.Hour {
 			delete(c.Refused, d)
+			delete(c.Taken, d)
 		}
 	}
 	if err := s.write(base+".jsonl", entries); err != nil {
@@ -319,6 +323,16 @@ func (s Store) Replay(source string, try func(Entry) (bool, error)) (taken, left
 	if err != nil {
 		return 0, 0, err
 	}
+	c, err := s.loadCounts(source)
+	if err != nil {
+		return 0, 0, err
+	}
+	// What was taken is an event now, and no longer a record nobody read.
+	defer func() {
+		if taken > 0 {
+			err = errors.Join(err, s.saveCounts(source, c))
+		}
+	}()
 	var keep []Entry
 	for i, e := range entries {
 		ok, err := try(e)
@@ -332,11 +346,44 @@ func (s Store) Replay(source string, try func(Entry) (bool, error)) (taken, left
 		}
 		if ok {
 			taken++
+			if c.Taken == nil {
+				c.Taken = map[string]int{}
+			}
+			c.Taken[e.At.UTC().Format(time.DateOnly)]++
 		} else {
 			keep = append(keep, e)
 		}
 	}
 	return taken, len(keep), s.write(base+".jsonl", keep)
+}
+
+// Unsettled is what a source sent in [from, to) that nobody has read: how
+// many of the records still held about names, and how many were refused on
+// those days and are neither held nor since stored — too large to keep,
+// trimmed, or purged — which nobody can now ask.
+func (s Store) Unsettled(source string, from, to time.Time, names func(string) bool) (named, gone int, err error) {
+	c, err := s.loadCounts(source)
+	if err != nil {
+		return 0, 0, err
+	}
+	entries, err := s.read(s.base(source) + ".jsonl")
+	if err != nil {
+		return 0, 0, err
+	}
+	held := map[string]int{}
+	for _, e := range entries {
+		held[e.At.UTC().Format(time.DateOnly)]++
+		if !e.At.Before(from) && e.At.Before(to) && names(string(e.Record)) {
+			named++
+		}
+	}
+	first, last := from.UTC().Format(time.DateOnly), to.UTC().Format(time.DateOnly)
+	for day, n := range c.Refused {
+		if day >= first && day <= last {
+			gone += max(0, n-c.Taken[day]-held[day])
+		}
+	}
+	return named, gone, nil
 }
 
 // Purge removes a source's held records; its counts stay.

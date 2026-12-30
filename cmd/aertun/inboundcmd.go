@@ -160,10 +160,15 @@ func inboundHelp() error {
     (sign-ins, lifecycle, sessions, MFA, risk). Okta verifies the address
     once; this answers.
 
-  Anything that signs webhooks (Standard Webhooks, or GitHub)
+  GitHub, on every plan
+    aertun inbound add github github
+    Then in the organization: Settings, Webhooks, Add webhook: the URL and
+    the secret it prints, content type application/json, and "Send me
+    everything".
+
+  Anything that signs webhooks the Standard Webhooks way
     aertun source add billing.json --sample records.jsonl
     aertun inbound add webhook billing --mapping billing/admin
-    aertun inbound add webhook github --mapping github/audit --github
 
   Wazuh alerts, each sealed in the audit log within 30 seconds
     aertun inbound add webhook wazuh --mapping wazuh/alerts --seal
@@ -224,6 +229,10 @@ func inboundAdd(root string, caller *Caller, kind, name string, rest []string,
 	if f.Kind == inbound.SSF {
 		w.Human("  audience: %s\n  keys: %s\n", f.Audience, f.JWKSURI)
 	}
+	if f.Mapping == githubSource {
+		w.Human("  on GitHub: the organization's Settings, Webhooks, Add webhook; paste the URL and the\n" +
+			"  secret, content type application/json, and \"Send me everything\"\n")
+	}
 	for _, s := range shown {
 		w.Human("  %s\n", s)
 	}
@@ -239,6 +248,9 @@ func feedURL(root, name string) string {
 	}
 	return base + "/feeds/" + name
 }
+
+// githubSource is the source a GitHub webhook's events are stored as.
+const githubSource = "github/webhook"
 
 // makeFeed adds a feed and returns what to tell its sender, once. kind is
 // okta, webhook, github or ssf; opts carries mapping, issuer, url, alias and
@@ -267,6 +279,10 @@ func makeFeed(root, kind, name string, opts map[string]string, by string) (inbou
 		f.Kind = inbound.Webhook
 		if kind == "github" {
 			f.Kind = inbound.GitHub
+		}
+		if kind == "github" && (opts["mapping"] == "" || opts["mapping"] == "github/audit") {
+			// GitHub delivers events by webhook and never its audit log.
+			opts["mapping"] = githubSource
 		}
 		if opts["mapping"] == "" {
 			return f, nil, fmt.Errorf("a webhook's records need a mapping: --mapping ISSUER/STREAM (aertun source list)")

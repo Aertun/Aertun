@@ -5,9 +5,7 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -20,8 +18,6 @@ import (
 	"github.com/aertun/aertun/internal/pack"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/revoke"
-	"github.com/aertun/aertun/internal/spool"
-	"github.com/aertun/aertun/internal/telemetry"
 )
 
 // `aertun proof revocation`: after something was revoked, did the access
@@ -37,11 +33,6 @@ import (
 // system (--identity, with --at): a user, a token's client, an application,
 // read from the event store under exactly the issuer and value the
 // connectors write.
-
-// revocationLate is how long after the period an event may arrive and
-// still be read: sources deliver late, and a use that happened in the
-// period and arrived an hour after it is still a use.
-const revocationLate = 24 * time.Hour
 
 func proofRevocation(root string, args []string) error {
 	fs := flag.NewFlagSet("proof revocation", flag.ContinueOnError)
@@ -184,20 +175,45 @@ func proofRevocation(root string, args []string) error {
 		watched = identities
 		in.Name, in.Revoked = identities[0], at
 	}
-	who := make([]string, 0, len(watched))
-	for _, id := range watched {
-		who = append(who, revoke.Principal(id))
+	for i, a := range watched {
+		for _, b := range watched[:i] {
+			if revoke.Same(a, b) {
+				return fmt.Errorf("%s and %s are one identity: name it once", b, a)
+			}
+		}
 	}
-	if len(dedupe(who)) != len(watched) || len(watched) > proof.MaxRevocationIdentities {
-		return fmt.Errorf("each identity is watched once, and at most %d", proof.MaxRevocationIdentities)
+	if len(watched) > proof.MaxRevocationIdentities {
+		return fmt.Errorf("at most %d identities are watched", proof.MaxRevocationIdentities)
 	}
+
 	win := revoke.Window{Revoked: in.Revoked, Grace: *grace, Until: until, Lookback: *lookback,
 		Stretch: *stretch}
-	if !win.From().Before(until) || until.Sub(win.From()) > proof.MaxRevocationPeriod {
-		return fmt.Errorf("the period after the grace starts before it ends and is at most %d days",
+	seen, err := gather(root, win, watched, now)
+	if err != nil {
+		return err
+	}
+	if in.Kind == proof.RevokedAgent {
+		seen.ownLog(events, in.Name)
+	}
+	if err := seen.unseen(identities); err != nil {
+		return err
+	}
+	if *untilAt == "" {
+		win.Until = seen.end(until)
+	} else if at, ok := seen.after(until); ok {
+		fmt.Fprintf(os.Stderr, "it acted again at %s, after the period this proof covers\n",
+			at.Format(time.RFC3339))
+	}
+	if !win.From().Before(win.Until) {
+		return fmt.Errorf("it is too early to say: the grace ends at %s, and records of these "+
+			"identities are here only up to %s. Ask again an hour or more after the grace",
+			win.From().Format(time.RFC3339), win.Until.Format(time.RFC3339))
+	}
+	if win.Until.Sub(win.From()) > proof.MaxRevocationPeriod {
+		return fmt.Errorf("the period after the grace is at most %d days",
 			int(proof.MaxRevocationPeriod.Hours()/24))
 	}
-	in.Identities, in.Grace, in.Until, in.Lookback, in.Stretch = watched, *grace, until, *lookback, *stretch
+	in.Identities, in.Grace, in.Until, in.Lookback, in.Stretch = watched, *grace, win.Until, *lookback, *stretch
 	in.Stretches = win.Stretches()
 
 	var lines bytes.Buffer
@@ -208,83 +224,23 @@ func proofRevocation(root string, args []string) error {
 	}
 	line(map[string]any{"kind": in.Kind, "name": in.Name, "revoked": in.Revoked,
 		"entry": in.RevokedEntry, "identities": watched})
-	wa := revoke.New(win, watched)
-	// The agents' own telemetry is their word about themselves.
-	wa.Account(otelSource)
-	if in.Kind == proof.RevokedAgent {
-		// This program's own log, verified above: every call the agent
-		// interface answered for the agent and every token it exchanged
-		// passed the gate that wrote it.
-		wa.Complete(SelfSource)
-		for _, e := range events {
-			acted := (e.Action == "mcp.call" && e.Detail["agent"] == in.Name) ||
-				(e.Principal == in.Name && e.Kind == audit.KindAI)
-			if !acted {
-				continue
-			}
-			at, perr := time.Parse(time.RFC3339Nano, e.At)
-			if perr != nil {
-				continue
-			}
-			refused := e.Outcome != audit.Success
-			wa.Event(SelfSource, "aertun:"+in.Name, at, refused)
-			if !at.Before(in.Revoked.Add(-*lookback)) && at.Before(until) {
-				line(map[string]any{"source": SelfSource, "seq": e.Seq, "at": at, "refused": refused})
-			}
+	for _, a := range seen.acts {
+		if a.at.Before(win.Until) {
+			line(map[string]any{"source": a.source, "actor": a.id, "at": a.at, "refused": a.refused,
+				"unclear": a.unclear})
 		}
 	}
-	if _, err := os.Stat(spoolDir(root)); err == nil {
-		sp, err := openSpool(root, spool.Options{})
-		if err != nil {
-			return err
-		}
-		defer sp.Close()
-		readTo := until.Add(revocationLate)
-		if readTo.After(now) {
-			readTo = now.Add(time.Second)
-		}
-		err = sp.Range(in.Revoked.Add(-*lookback), readTo, func(e telemetry.Event) error {
-			// The store's copies of this program's own log are read from
-			// the log itself, verified, and not counted twice.
-			if e.Source == SelfSource || e.Source == AgentSource {
-				return nil
-			}
-			actor := ""
-			if e.Actor.Issuer != "" {
-				actor = e.Actor.Issuer + ":" + e.Actor.Value
-			}
-			from := place(e)
-			if !proof.ValidSource(from) {
-				// A source a proof cannot name. Its other events change
-				// nothing; one naming a watched identity would be a use or
-				// a witness left out, so it stops the proof instead.
-				if _, ok := wa.Watched(actor); ok {
-					return fmt.Errorf("source %q saw %s, and a proof cannot name it: rename the "+
-						"feed (lower-case letters, digits, . _ / -)", from, actor)
-				}
-				return nil
-			}
-			refused := e.Disposition == telemetry.DispositionBlocked ||
-				e.Disposition == telemetry.DispositionFailed
-			wa.Event(from, actor, e.Time, refused)
-			if _, ok := wa.Watched(actor); ok {
-				line(map[string]any{"source": from, "actor": actor, "at": e.Time, "refused": refused})
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	in.Sources, in.Uses, err = seen.weigh(win, deadLetters(root), in.Kind == proof.RevokedAgent)
+	if err != nil {
 		return err
 	}
-	in.Sources, in.Uses = wa.Result()
 	if len(in.Sources) > proof.MaxRevocationSources {
 		return fmt.Errorf("%d sources saw these identities; a proof lists at most %d — watch "+
 			"fewer identities", len(in.Sources), proof.MaxRevocationSources)
 	}
 	for _, s := range in.Sources {
-		line(map[string]any{"source": s.Source, "quiet": s.Quiet, "of": in.Stretches})
+		line(map[string]any{"source": s.Source, "quiet": s.Quiet, "of": in.Stretches,
+			"unclear": s.Unclear, "unfollowed": s.Unfollowed})
 	}
 	in.Lines = lines.Bytes()
 	if len(events) > 0 {
@@ -341,17 +297,6 @@ func proofRevocation(root string, args []string) error {
 	return notProven(st)
 }
 
-// place is the source whose silence an event breaks. AWS keeps a record for
-// each account and region, and each can stop arriving alone, so an event from
-// one says nothing about another.
-func place(e telemetry.Event) string {
-	account, region := e.Raw["recipientAccountId"], e.Raw["awsRegion"]
-	if e.Actor.Issuer != "aws" && !strings.HasPrefix(e.Source, "aws/") || account == "" && region == "" {
-		return e.Source
-	}
-	return e.Source + "/" + cmp.Or(account, "unknown") + "/" + cmp.Or(region, "unknown")
-}
-
 // lateness is how long after an act the slowest of the identities' own
 // systems may still deliver its record, as their mappings say.
 func lateness(root string, identities []string) (time.Duration, error) {
@@ -404,16 +349,4 @@ func agentEnabledAfter(events []audit.Event, name string, after time.Time) (time
 		}
 	}
 	return time.Time{}, false
-}
-
-func dedupe(in []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, s := range in {
-		if !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out
 }

@@ -27,11 +27,33 @@ func Principal(id string) string {
 }
 
 // Session reports whether an identity is one session of an AWS role, whose
-// name nothing keeps from being different the next time.
+// name nothing keeps from being different the next time. A session of a role
+// IAM Identity Center made is not one: its name is the person who signed in,
+// every time, and the role is everybody who may.
 func Session(id string) bool {
-	_, _, _, session, ok := awsRole(id)
-	return ok && session
+	_, _, role, session, ok := awsRole(id)
+	return ok && session && !strings.HasPrefix(role, "AWSReservedSSO_")
 }
+
+// key is what an identity is found by. AWS does not tell the names in an
+// account apart by case, nor GitHub its logins, so a stop declared in one
+// spelling holds for all of them.
+func key(id string) string {
+	if _, _, _, session, ok := awsRole(id); ok && !session {
+		id = Principal(id)
+	}
+	return fold(id)
+}
+
+func fold(id string) string {
+	if strings.HasPrefix(id, awsPrefix) || strings.HasPrefix(id, "github:") {
+		return strings.ToLower(id)
+	}
+	return id
+}
+
+// Same reports whether two declared identities are one.
+func Same(a, b string) bool { return key(a) == key(b) }
 
 // awsRole takes an AWS role's ARN apart: arn:P:iam::A:role/PATH/NAME, or a
 // session of it, arn:P:sts::A:assumed-role/NAME/SESSION.
@@ -48,6 +70,8 @@ func awsRole(id string) (partition, account, role string, session, ok bool) {
 	switch {
 	case f[2] == "sts" && parts[0] == "assumed-role" && len(parts) == 3:
 		role, session = parts[1], true
+	case f[2] == "sts" && parts[0] == "assumed-role" && len(parts) == 2:
+		role = parts[1]
 	case f[2] == "iam" && parts[0] == "role" && len(parts) >= 2:
 		role = parts[len(parts)-1]
 	}

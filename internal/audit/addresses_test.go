@@ -133,3 +133,21 @@ func TestAnAddressWithoutCredentialsIsWrittenAsItIs(t *testing.T) {
 		}
 	}
 }
+
+// Two ways a secret was still written, or a change was hidden: an apostrophe
+// in the secret, and addresses listed with only a comma between them.
+func TestAnAddressIsReadToItsEndAndNoFurther(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://siem.example/in?token=ab'cdSECRET":              "https://siem.example/in?…",
+		"https://u:pa'ssSECRET@h.example/x":                      "https://…@h.example/x",
+		"'https://h.example/x?t=SECRET' was refused":             "'https://h.example/x?…' was refused",
+		"https://a.example/x,https://u:SECRET@b.example/y":       "https://a.example/x,https://…@b.example/y",
+		"https://a.example/x?k=SECRET,https://b.example/y":       "https://a.example/x?…,https://b.example/y",
+		"https://a.example/x?k=SECRET;http://b.example/y?SECRET": "https://a.example/x?…;http://b.example/y?…",
+		"https://a.example/a,b,c":                                "https://a.example/a,b,c",
+	} {
+		if got := WithoutCredentials(in); got != want {
+			t.Errorf("%s\n was written %s\n want        %s", in, got, want)
+		}
+	}
+}

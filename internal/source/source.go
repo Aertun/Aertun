@@ -85,6 +85,14 @@ type Source struct {
 	Target string `json:"target,omitempty"`
 	Device string `json:"device,omitempty"`
 
+	// Service is who acted when it was the platform itself: the path to
+	// its service, read when a record has no Actor.
+	Service string `json:"service,omitempty"`
+	// Principal is a path every record of somebody acting has. A record
+	// with it and no Actor has changed shape, and is a miss rather than the
+	// service's.
+	Principal string `json:"principal,omitempty"`
+
 	// Person is the path to the acting person's address — the email or
 	// principal name the platform knows them by. It is what joins one
 	// person across platforms that each give them a different identifier,
@@ -307,8 +315,10 @@ type Miss struct {
 // half-populated event without noticing.
 func (s Source) Map(doc any) (telemetry.Event, []Miss) {
 	var missed []Miss
+	service := s.Service != "" && !connector.Has(doc, s.Actor) &&
+		connector.Has(doc, s.Service) && (s.Principal == "" || !connector.Has(doc, s.Principal))
 	for _, p := range s.Require {
-		if !connector.Has(doc, p) {
+		if !connector.Has(doc, p) && !(service && p == s.Actor) {
 			missed = append(missed, Miss{Path: p,
 				Why: "absent from the record"})
 		}
@@ -350,6 +360,12 @@ func (s Source) Map(doc any) (telemetry.Event, []Miss) {
 		}
 		if v := connector.At(doc, f.path); v != "" {
 			*f.into = telemetry.ID{Issuer: s.Issuer, Value: v}
+		}
+	}
+
+	if service {
+		if v := connector.At(doc, s.Service); v != "" {
+			e.Actor = telemetry.ID{Issuer: s.Issuer, Value: v}
 		}
 	}
 
