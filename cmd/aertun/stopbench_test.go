@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -67,12 +68,21 @@ func (b *stopBench) aws(at time.Time, arn, key string, change ...func(map[string
 		"sourceIPAddress": "203.0.113.9", "eventID": fmt.Sprintf("%016x", b.rng.Uint64()),
 		"readOnly": true, "eventType": "AwsApiCall", "recipientAccountId": benchAccount,
 		"userIdentity": map[string]any{"type": kind, "arn": arn, "accountId": benchAccount,
-			"principalId": "AIDAEXAMPLE", "accessKeyId": key}}
+			"principalId": principalID(arn), "accessKeyId": key}}
 	for _, c := range change {
 		c(r)
 	}
 	b.tell("aws/cloudtrail", at.Add(time.Duration(b.rng.IntN(240))*time.Second), r)
 	return r
+}
+
+// principalID is an identity's own id, which AWS keeps through a rename.
+func principalID(arn string) string {
+	name := strings.Split(arn[strings.LastIndex(arn, ":")+1:], "/")
+	if name[0] == "assumed-role" {
+		return fmt.Sprintf("AROA%X:%s", name[1], name[2])
+	}
+	return fmt.Sprintf("AIDA%X", name[len(name)-1])
 }
 
 func role(session string) string {
@@ -118,7 +128,8 @@ func (b *stopBench) github(at time.Time, event, login string, change ...func(map
 
 func (b *stopBench) githubAs(id string, at time.Time, event, login string, change ...func(map[string]any)) {
 	b.t.Helper()
-	p := map[string]any{"action": "created", "sender": map[string]any{"login": login, "type": "User"},
+	p := map[string]any{"action": "created", "sender": map[string]any{"login": login, "type": "User",
+		"id": crc32.ChecksumIEEE([]byte(login))},
 		"organization": map[string]any{"login": "Acme"},
 		"repository":   map[string]any{"full_name": "Acme/shop", "owner": map[string]any{"login": "Acme"}}}
 	for _, c := range change {
@@ -136,6 +147,10 @@ func (b *stopBench) githubAs(id string, at time.Time, event, login string, chang
 		b.t.Fatal(err)
 	}
 	b.tell(githubSource, at, rec)
+}
+
+func deployKey(action string) func(map[string]any) {
+	return func(p map[string]any) { p["action"], p["key"] = action, map[string]any{"id": 100} }
 }
 
 func (b *stopBench) busyGitHub(until time.Time) {
@@ -234,6 +249,11 @@ var stops = []struct {
 		b.aws(b.revoked.Add(-2*time.Hour), userARN, "AKIAONE", opens("AssumeRole", opened(benchAccount, "deploy", "ASIADEPLOY")))
 		b.aws(b.revoked.Add(-time.Hour), "arn:aws:sts::"+benchAccount+":assumed-role/deploy/s", "ASIADEPLOY")
 	}},
+	{"a deploy key it made, since deleted", []string{"github:triage-bot"}, yes, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "deploy_key", "triage-bot", deployKey("created"))
+		b.github(b.revoked.Add(time.Minute), "deploy_key", "dana", deployKey("deleted"))
+	}},
 	{"a delivery GitHub sent again", []string{benchBot}, yes, func(b *stopBench) {
 		b.busyGitHub(b.now)
 		b.githubAs("same", b.revoked.Add(-time.Hour), "push", "triage[bot]")
@@ -304,7 +324,32 @@ var stops = []struct {
 			p["action"], p["check_run"] = "completed", map[string]any{"app": map[string]any{"slug": "triage"}}
 		})
 	}},
+	{"a user renamed since", []string{benchUser}, no, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), "arn:aws:iam::"+benchAccount+":user/build-7", "AKIATWO", func(r map[string]any) {
+			r["userIdentity"].(map[string]any)["principalId"] = principalID(userARN)
+		})
+	}},
+	{"a login renamed since", []string{"github:triage-bot"}, no, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.github(b.revoked.Add(2*time.Hour), "push", "build-7", func(p map[string]any) {
+			p["sender"].(map[string]any)["id"] = crc32.ChecksumIEEE([]byte("triage-bot"))
+		})
+	}},
+	{"a key it made for somebody else three weeks ago", []string{benchUser}, no, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-21*24*time.Hour), userARN, "AKIAONE",
+			opens("CreateAccessKey", map[string]any{"accessKey": map[string]any{"accessKeyId": "AKIAPLANTED"}}))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), "arn:aws:iam::"+benchAccount+":user/backup", "AKIAPLANTED")
+	}},
 
+	{"a deploy key it left behind", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "deploy_key", "triage-bot", deployKey("created"))
+	}},
 	{"the log stopped arriving", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.revoked.Add(time.Hour))
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")

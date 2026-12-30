@@ -16,6 +16,7 @@ import (
 	"github.com/aertun/aertun/internal/deadletter"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/revoke"
+	"github.com/aertun/aertun/internal/source"
 	"github.com/aertun/aertun/internal/spool"
 	"github.com/aertun/aertun/internal/telemetry"
 )
@@ -58,6 +59,8 @@ type revokeEvidence struct {
 	// lost are the sources at which a credential was opened that nothing
 	// can recognise in use.
 	lost []string
+	// leavesOut is what each source does not record.
+	leavesOut map[string]string
 	// own is what this program's own log shows, whose silence is evidence.
 	own []act
 }
@@ -66,13 +69,13 @@ type revokeEvidence struct {
 // what was done as them.
 func gather(root string, win revoke.Window, watched []string, now time.Time) (*revokeEvidence, error) {
 	g := &revokeEvidence{win: win, now: now, watched: watched,
-		heard: map[string]map[int]time.Time{}, read: map[string]time.Time{}}
+		heard: map[string]map[int]time.Time{}, read: map[string]time.Time{}, leavesOut: map[string]string{}}
 	if _, err := os.Stat(spoolDir(root)); errors.Is(err, os.ErrNotExist) {
 		return g, nil
 	} else if err != nil {
 		return nil, err
 	}
-	late, err := lateBy(root)
+	mapped, err := mappings(root)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +88,7 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 	// still is still a record.
 	from, to := win.Revoked.Add(-win.Lookback), now.Add(time.Second)
 	wa := revoke.New(win, watched)
-	on, err := g.follow(sp, from, to, wa)
+	on, err := g.follow(sp, win.Revoked.Add(-proof.MaxRevocationLookback), to, wa)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +104,7 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 		}
 		id, acted := wa.Watched(actor)
 		if !acted {
-			id = on[e.Raw["key_id"]]
+			id = cmp.Or(on[e.Raw["key_id"]], on[lasting(e)])
 			acted = id != ""
 		}
 		from := place(e)
@@ -115,7 +118,8 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 			}
 			return nil
 		}
-		if up := e.Received.Add(-late[e.Source]); up.After(g.read[from]) {
+		g.leavesOut[from] = mapped[e.Source].LeavesOut
+		if up := e.Received.Add(-mapped[e.Source].Lateness); up.After(g.read[from]) {
 			g.read[from] = up
 		}
 		if since := e.Time.Sub(win.From()); since >= 0 {
@@ -260,6 +264,9 @@ func (g *revokeEvidence) weigh(win revoke.Window, held deadletter.Store, agent b
 			wa.Behind(s)
 		}
 	}
+	for s, what := range g.leavesOut {
+		wa.LeavesOut(s, what)
+	}
 	for _, s := range g.lost {
 		wa.Unfollowed(s, 1)
 	}
@@ -320,7 +327,9 @@ var awsRefusals = []string{"accessdenied", "unauthorized", "notauthorized", "exp
 // up to a day and a half, and a key it made for another user works until
 // somebody finds it. CloudTrail records each being made, with the id of the
 // key it handed out, and records that id again beside every act done with
-// it, which joins the two without a guess.
+// it, which joins the two without a guess. A deploy key made on GitHub
+// belongs to the repository and outlives whoever made it, and no record says
+// which key a push came by, so one not deleted is lost.
 var openers = map[string]bool{
 	"AssumeRole": true, "AssumeRoot": true, "GetFederationToken": true, "SwitchRole": true,
 	"CreateAccessKey": false, "CreateLoginProfile": false,
@@ -331,20 +340,51 @@ const longestSession = 36 * time.Hour
 
 // opening is one credential being handed out.
 type opening struct {
-	by, byKey, key, name, place string
+	by, byKey, byID, key, name, place string
 	// account is the one a role was taken on in, when it is another than
 	// the one the record is from.
 	account string
-	at      time.Time
+	// made is the id of a deploy key, which no record of its use carries.
+	made string
+	at   time.Time
+}
+
+// lasting is the id an actor keeps when its name is changed: an IAM user's
+// or a GitHub account's own. Without it, a stopped identity that was renamed
+// is one nobody has heard of. A role cannot be renamed.
+func lasting(e telemetry.Event) string {
+	switch id := e.Raw["user_id"]; {
+	case e.Actor.Issuer == "aws" && strings.HasPrefix(id, "AIDA"):
+		return "aws id " + id
+	case e.Actor.Issuer == "github" && e.Raw["actor_id"] != "":
+		return "github id " + e.Raw["actor_id"]
+	}
+	return ""
 }
 
 // follow is every key the watched identities opened, and the ones opened
-// with those, each to the identity it goes back to. One that could not be
-// recognised in use is lost.
+// with those, each to the identity it goes back to, and every lasting id of
+// theirs. One that could not be recognised in use is lost. It reads thirty
+// days back whatever the lookback, because a key outlives the quiet that
+// follows making it.
 func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.Watch) (map[string]string, error) {
 	var opened []opening
 	heard := map[string]bool{}
+	on, deleted := map[string]string{}, map[string]bool{}
 	err := sp.Range(from, to, func(e telemetry.Event) error {
+		by := e.Actor.Issuer + ":" + e.Actor.Value
+		if id, ok := wa.Watched(by); ok && lasting(e) != "" {
+			on[lasting(e)] = id
+		}
+		if key := e.Raw["deploy_key"]; e.Actor.Issuer == "github" && key != "" {
+			if e.Raw["action"] == "deleted" {
+				deleted[key] = true
+			} else {
+				opened = append(opened, opening{by: by, byID: lasting(e), name: "deploy_key",
+					made: key, place: place(e), at: e.Time})
+			}
+			return nil
+		}
 		if e.Actor.Issuer != "aws" {
 			return nil
 		}
@@ -352,7 +392,7 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 		if !e.Time.Before(g.win.From()) {
 			heard[account] = true
 		}
-		o := opening{by: "aws:" + e.Actor.Value, byKey: e.Raw["key_id"], name: e.Raw["eventName"],
+		o := opening{by: by, byKey: e.Raw["key_id"], byID: lasting(e), name: e.Raw["eventName"],
 			key: cmp.Or(e.Raw["made_session"], e.Raw["made_key"]), place: place(e), at: e.Time}
 		if _, opens := openers[o.name]; e.Disposition == telemetry.DispositionFailed || o.key == "" && !opens {
 			return nil
@@ -366,12 +406,11 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 	if err != nil {
 		return nil, err
 	}
-	on := map[string]string{}
 	whose := func(o opening) string {
 		if id, ok := wa.Watched(o.by); ok {
 			return id
 		}
-		return on[o.byKey]
+		return cmp.Or(on[o.byKey], on[o.byID])
 	}
 	// A session may open another, and the records come in any order.
 	for grew := true; grew; {
@@ -384,7 +423,7 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 	}
 	for _, o := range opened {
 		over := openers[o.name] && o.at.Add(longestSession).Before(g.win.From())
-		if whose(o) != "" && !over && (o.key == "" || o.account != "" && !heard[o.account]) &&
+		if whose(o) != "" && !over && !deleted[o.made] && (o.key == "" || o.account != "" && !heard[o.account]) &&
 			proof.ValidSource(o.place) {
 			g.lost = append(g.lost, o.place)
 		}
@@ -433,16 +472,16 @@ func unread(held deadletter.Store, identities []string, from, to time.Time, wa *
 	return nil
 }
 
-// lateBy is how long after an act each source may still deliver its record,
-// as its mapping says.
-func lateBy(root string) (map[string]time.Duration, error) {
+// mappings are the log sources this deployment reads, by name: how late each
+// delivers, and what it leaves out.
+func mappings(root string) (map[string]source.Source, error) {
 	all, err := allSources(root)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]time.Duration{}
+	out := map[string]source.Source{}
 	for _, s := range all {
-		out[s.Issuer+"/"+s.Stream] = s.Lateness
+		out[s.Issuer+"/"+s.Stream] = s
 	}
 	return out, nil
 }
