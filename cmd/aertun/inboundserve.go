@@ -29,6 +29,7 @@ import (
 	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/automate"
 	"github.com/aertun/aertun/internal/collector"
+	"github.com/aertun/aertun/internal/deadletter"
 	"github.com/aertun/aertun/internal/detect"
 	"github.com/aertun/aertun/internal/fetch"
 	"github.com/aertun/aertun/internal/inbound"
@@ -534,6 +535,7 @@ func (s *inboundServer) store(sp *spool.Spool, p pushed, aliases map[string]alia
 	}
 	s.mu.Lock()
 	st.Stored += written
+	var refused []deadletter.Refused
 	if mapped != nil {
 		// What was written is remembered as seen, so a try again stores
 		// only the rest; what mapping found counts once, when all of it is
@@ -545,6 +547,7 @@ func (s *inboundServer) store(sp *spool.Spool, p pushed, aliases map[string]alia
 			if mapped.Field != "" {
 				st.Field = mapped.Field
 			}
+			refused = mapped.refused
 		}
 	}
 	if serr != nil {
@@ -566,6 +569,15 @@ func (s *inboundServer) store(sp *spool.Spool, p pushed, aliases map[string]alia
 	s.signals = append(s.signals, sigs...)
 	s.dirty = true
 	s.mu.Unlock()
+	if len(refused) > 0 {
+		if src, err := s.mapping(p.feed); err == nil {
+			if err := deadLetters(s.root).Add(src.Issuer+"/"+src.Stream, refused, p.at); err != nil {
+				record(s.root, audit.Record{Action: "inbound.store", Resource: "/feeds/" + p.feed.Name,
+					Outcome: audit.Failure, Principal: automateBy, Kind: audit.KindService, Verified: true,
+					Detail: map[string]string{"error": onOneLine("dead letters: " + err.Error())}})
+			}
+		}
+	}
 	// Tried again only when some of its events were not written. A seal or
 	// an index save that failed after they were is reported: trying the
 	// delivery again would store a shared signal's event and raise its

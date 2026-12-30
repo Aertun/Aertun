@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aertun/aertun/internal/audit"
+	"github.com/aertun/aertun/internal/deadletter"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/revoke"
 	"github.com/aertun/aertun/internal/source"
@@ -64,6 +64,8 @@ type revokeEvidence struct {
 	lost []string
 	// leavesOut is what each source does not record.
 	leavesOut map[string]string
+	// on is whose each key and each lasting id is.
+	on map[string]string
 }
 
 // gather reads the store once for what the identities opened and once for
@@ -89,7 +91,7 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 	// still is still a record.
 	from, to := win.Revoked.Add(-win.Lookback), now.Add(time.Second)
 	wa := revoke.New(win, watched)
-	on, err := g.follow(sp, win.Revoked.Add(-proof.MaxRevocationLookback), to, wa)
+	g.on, err = g.follow(sp, win.Revoked.Add(-proof.MaxRevocationLookback), to, wa)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +109,7 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 		}
 		id, acted := wa.Watched(actor)
 		if !acted {
-			id = cmp.Or(on[e.Raw["key_id"]], on[lasting(e)])
+			id = cmp.Or(g.on[e.Raw["key_id"]], g.on[lasting(e)])
 			acted = id != ""
 		}
 		from := place(e)
@@ -250,8 +252,8 @@ func (g *revokeEvidence) after(t time.Time) (time.Time, bool) {
 }
 
 // weigh is what each source showed over the period, and every use.
-func (g *revokeEvidence) weigh(win revoke.Window, events []audit.Event, agent bool) ([]proof.RevocationSource,
-	[]proof.RevocationUse) {
+func (g *revokeEvidence) weigh(win revoke.Window, held deadletter.Store, agent bool) ([]proof.RevocationSource,
+	[]proof.RevocationUse, error) {
 
 	wa := revoke.New(win, g.watched)
 	// The agents' own telemetry is their word about themselves.
@@ -285,8 +287,11 @@ func (g *revokeEvidence) weigh(win revoke.Window, events []audit.Event, agent bo
 	for _, s := range g.lost {
 		wa.Unfollowed(s, 1)
 	}
-	unread(events, g.watched, win.From(), wa)
-	return wa.Result()
+	if err := g.unread(held, wa); err != nil {
+		return nil, nil, err
+	}
+	sources, uses := wa.Result()
+	return sources, uses, nil
 }
 
 func (g *revokeEvidence) usesSince(win revoke.Window) []act {
@@ -455,22 +460,50 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 	return on, nil
 }
 
-// unread marks on the watch every record of the identities' own systems that
-// a collection since the revocation could not read. Which ones name an
-// identity is not kept, so any of them may.
-func unread(events []audit.Event, identities []string, from time.Time, wa *revoke.Watch) {
-	for _, e := range events {
-		name, ok := strings.CutPrefix(e.Resource, "/collect/")
-		at, err := time.Parse(time.RFC3339Nano, e.At)
-		if !ok || err != nil || at.Before(from) || !proof.ValidSource(name) {
+// unread marks on the watch every record the identities' own systems sent in
+// the period that no mapping could read and that names one of them, or a key
+// it had opened, or that was not kept to ask.
+func (g *revokeEvidence) unread(held deadletter.Store, wa *revoke.Watch) error {
+	sources, err := held.Sources()
+	if err != nil {
+		return err
+	}
+	for _, s := range sources {
+		issuer, _, _ := strings.Cut(s.Source, "/")
+		var names []string
+		for _, id := range g.watched {
+			of, value, _ := strings.Cut(id, ":")
+			if of != issuer {
+				continue
+			}
+			last := value[strings.LastIndexAny(value, "/:")+1:]
+			names = append(names, value, `"`+last+`"`)
+			if strings.Contains(revoke.Principal(id), ":role/") {
+				names = append(names, "assumed-role/"+last+"/")
+			}
+		}
+		if len(names) == 0 || !proof.ValidSource(s.Source) {
 			continue
 		}
-		issuer, _, _ := strings.Cut(name, "/")
-		theirs := func(id string) bool { return strings.HasPrefix(id, issuer+":") }
-		if n, err := strconv.Atoi(e.Detail["missed"]); err == nil && n > 0 && slices.ContainsFunc(identities, theirs) {
-			wa.Unclear(name, n)
+		if issuer == "aws" {
+			for key := range g.on {
+				names = append(names, `"`+strings.TrimPrefix(key, "aws id ")+`"`)
+			}
+		}
+		named, gone, err := held.Unsettled(s.Source, g.win.From(), g.now, func(record string) bool {
+			record = strings.ToLower(record)
+			return slices.ContainsFunc(names, func(n string) bool {
+				return strings.Contains(record, strings.ToLower(n))
+			})
+		})
+		if err != nil {
+			return err
+		}
+		if named+gone > 0 {
+			wa.Unclear(s.Source, named+gone)
 		}
 	}
+	return nil
 }
 
 // mappings are the log sources this deployment reads, by name: how late each

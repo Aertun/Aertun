@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/inbound"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/telemetry"
@@ -166,8 +165,10 @@ func (b *stopBench) busyGitHub(until time.Time) {
 // arrive stores what was told, in the order it came, some of it twice.
 func (b *stopBench) arrive() {
 	b.t.Helper()
-	if err := os.RemoveAll(spoolDir(b.root)); err != nil {
-		b.t.Fatal(err)
+	for _, dir := range []string{spoolDir(b.root), filepath.Join(b.root, "deadletter")} {
+		if err := os.RemoveAll(dir); err != nil {
+			b.t.Fatal(err)
+		}
 	}
 	for name, docs := range b.docs {
 		src, err := findSource(b.root, name)
@@ -179,14 +180,13 @@ func (b *stopBench) arrive() {
 		var st collectStatus
 		for _, d := range docs {
 			for range 1 + b.rng.IntN(5)/4 {
+				before := len(st.refused)
 				got, _ := mapRecords(src, []any{d.doc}, &st, nil, d.at)
 				evs = append(evs, got...)
+				if err := deadLetters(b.root).Add(name, st.refused[before:], d.at); err != nil {
+					b.t.Fatal(err)
+				}
 			}
-		}
-		if err := recordE(b.root, audit.Record{Action: "collect.file", Resource: "/collect/" + name,
-			Outcome: audit.Success, Principal: "bench", Kind: audit.KindService,
-			Verified: true, Detail: map[string]string{"missed": fmt.Sprint(st.Missed)}}); err != nil {
-			b.t.Fatal(err)
 		}
 		appendAgentEvents(b.t, b.root, evs...)
 	}

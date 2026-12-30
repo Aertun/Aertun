@@ -234,7 +234,10 @@ func proofRevocation(root string, args []string) error {
 				"unclear": a.unclear})
 		}
 	}
-	in.Sources, in.Uses = seen.weigh(win, events, in.Kind == proof.RevokedAgent)
+	in.Sources, in.Uses, err = seen.weigh(win, deadLetters(root), in.Kind == proof.RevokedAgent)
+	if err != nil {
+		return err
+	}
 	if len(in.Sources) > proof.MaxRevocationSources {
 		return fmt.Errorf("%d sources saw these identities; a proof lists at most %d — watch "+
 			"fewer identities", len(in.Sources), proof.MaxRevocationSources)
