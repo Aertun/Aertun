@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package admin serves the editing interface.
 //
@@ -733,7 +733,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string,
 	// move and 404s quietly on every screen.
 	data["Brand"] = brandName
 	data["DocURL"] = DocURL(docFor(navKey))
-	data["DocsBase"] = DocsBase
+	data["DocsBase"], data["SourceURL"] = DocsBase, SourceURL
 	// The mark, from the one place it is defined.
 	data["MarkPath"] = MarkPath
 	data["MarkFirst"], data["MarkSecond"] = MarkFirst, MarkSecond

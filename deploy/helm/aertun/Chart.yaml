@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Rashik Adhikari
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 apiVersion: v2
 name: aertun
 description: The proving ground for AI security work, self-hosted
@@ -10,7 +10,7 @@ home: https://aertun.github.io/
 icon: https://raw.githubusercontent.com/Aertun/Aertun/main/docs/brand/aertun-icon-512.png
 sources:
   - https://github.com/Aertun/Aertun
-license: Apache-2.0
+license: AGPL-3.0-only
 keywords:
   - security
   - ai-security

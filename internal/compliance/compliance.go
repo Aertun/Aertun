@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package compliance holds the mapping between what this program is and does
 // and the control catalogues an assessor reads: SP 800-53 Rev 5 controls, CSF

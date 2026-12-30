@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
 //
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package windtunnel is breach-and-attack simulation for a deployed agent
 // stack, by replay: scripted malicious-agent sessions spliced into a recorded

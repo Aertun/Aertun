@@ -1,8 +1,13 @@
 Aertun
 Copyright 2026 Rashik Adhikari
 
-Licensed under the Apache License, Version 2.0 (SPDX-License-Identifier:
-Apache-2.0). See LICENSE.
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License, version 3, as
+published by the Free Software Foundation (SPDX-License-Identifier:
+AGPL-3.0-only). It comes with no warranty. See LICENSE.
+
+Releases up to and including 0.2.1 were published under the Apache License,
+Version 2.0, and stay available under it.
 
 
 Third-party material

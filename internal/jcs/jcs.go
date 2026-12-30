@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package jcs is the JSON Canonicalization Scheme of RFC 8785: one JSON
 // text in, the one byte sequence every conforming implementation produces

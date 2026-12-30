@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package xmldsig reads signed XML strictly enough that a document cannot
 // mean one thing to the code that checks its signature and another to the

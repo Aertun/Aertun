@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Rashik Adhikari
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Run aertun.ini's cases through wazuh-logtest on this manager.
 
     python3 check_rules.py [aertun.ini] [/var/ossec/bin/wazuh-logtest]

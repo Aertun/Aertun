@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package admin
 
@@ -145,6 +145,13 @@ var destinations = []destination{
 // is no longer verifiable by compiling this program, which is what docSections
 // below exists to hold on to.
 const DocsBase = "https://aertun.github.io/"
+
+// SourceURL is where the source of the running program is, which everybody
+// who uses it over a network is offered (AGPL-3.0, section 13). Whoever runs a
+// changed copy sets it to theirs when building:
+//
+//	-ldflags "-X github.com/aertun/aertun/internal/admin.SourceURL=ADDRESS"
+var SourceURL = "https://github.com/Aertun/Aertun"
 
 // docSections is every anchor the published manual carries.
 //

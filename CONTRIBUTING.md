@@ -48,7 +48,7 @@ not.
 |---|---|---|
 | `develop` | the next release, as it is built | pull requests, or a maintainer's push once CI is green |
 | `release-0.2` | 0.2.x: fixes for what is released, nothing new | a pull request with the fix, cherry-picked from `develop` |
-| `release-0.1` | 0.1.x: fixes for what is released, nothing new | a pull request with the fix, cherry-picked from `develop` |
+| `release-0.1` | 0.1.x: ended with 0.2.2 | nothing |
 | `main` | the latest release, as tagged, and fixes to its documentation | a pull request from `develop` or a release branch when a version is cut, then the tag; a documentation or repository-settings fix by its own pull request |
 
 Start from `develop` and open your pull request against it. A fix for a
@@ -114,8 +114,8 @@ git commit -s -m "your message"
 That certifies the [Developer Certificate of Origin](https://developercertificate.org/):
 you wrote it or have the right to submit it under the project's licence.
 
-Contributions are licensed under the [Apache License 2.0](LICENSE), as its
-section 5 provides. There is no contributor licence agreement and no copyright
+Contributions are taken under the licence the project is given under, the
+[GNU AGPL, version 3](LICENSE) (`AGPL-3.0-only`). There is no contributor licence agreement and no copyright
 assignment: your copyright stays yours.
 
 ## What this project is not looking for
