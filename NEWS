@@ -4,6 +4,11 @@ Aertun NEWS
 Version 0.2.2
 =============
 
+* Security: built with Go 1.27.5, which fixes six vulnerabilities in Go's
+  own library that Aertun reaches, in its web server, its form uploads and
+  its JSON reader: GO-2026-7037, 7038, 7039, 7049, 7051 and 7052.  Anybody
+  who builds from source needs Go 1.27.5 too.
+
 * Security: `aertun proof revocation` no longer signs "proven" for an AWS
   role that came back.  AWS gives every use of a role a new name, and the
   proof matched names exactly, so a role stopped under one session and seen

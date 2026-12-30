@@ -28,4 +28,9 @@ go 1.27
 // HTTP/1 server could be crashed through a race on a MaxBytesReader's
 // header, reachable through every handler `aertun serve` mounts, fixed in
 // 1.27.4.
-toolchain go1.27.4
+//
+// 1.27.5 because govulncheck found six in December 2026, in net/http, its
+// HTTP/2, mime/multipart and encoding/json, each reachable from what
+// `aertun serve` answers or reads (GO-2026-7037, 7038, 7039, 7049, 7051 and
+// 7052), fixed in 1.27.5.
+toolchain go1.27.5
