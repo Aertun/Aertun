@@ -392,6 +392,15 @@ var stops = []struct {
 			delete(u, "arn")
 		})
 	}},
+	{"a changed record of a session it opened", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", opens("AssumeRole", opened(benchAccount, "deploy", "ASIADEPLOY")))
+		b.aws(b.revoked.Add(2*time.Hour), "arn:aws:sts::"+benchAccount+":assumed-role/deploy/s", "ASIADEPLOY", func(r map[string]any) {
+			u := r["userIdentity"].(map[string]any)
+			u["principalArn"] = u["arn"]
+			delete(u, "arn")
+		})
+	}},
 	{"a session opened with no key recorded", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", opens("AssumeRole", nil))

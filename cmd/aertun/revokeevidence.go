@@ -64,6 +64,8 @@ type revokeEvidence struct {
 	lost []string
 	// leavesOut is what each source does not record.
 	leavesOut map[string]string
+	// on is whose each key and each lasting id is.
+	on map[string]string
 }
 
 // gather reads the store once for what the identities opened and once for
@@ -89,7 +91,7 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 	// still is still a record.
 	from, to := win.Revoked.Add(-win.Lookback), now.Add(time.Second)
 	wa := revoke.New(win, watched)
-	on, err := g.follow(sp, win.Revoked.Add(-proof.MaxRevocationLookback), to, wa)
+	g.on, err = g.follow(sp, win.Revoked.Add(-proof.MaxRevocationLookback), to, wa)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +109,7 @@ func gather(root string, win revoke.Window, watched []string, now time.Time) (*r
 		}
 		id, acted := wa.Watched(actor)
 		if !acted {
-			id = cmp.Or(on[e.Raw["key_id"]], on[lasting(e)])
+			id = cmp.Or(g.on[e.Raw["key_id"]], g.on[lasting(e)])
 			acted = id != ""
 		}
 		from := place(e)
@@ -285,7 +287,7 @@ func (g *revokeEvidence) weigh(win revoke.Window, held deadletter.Store, agent b
 	for _, s := range g.lost {
 		wa.Unfollowed(s, 1)
 	}
-	if err := unread(held, g.watched, win.From(), g.now, wa); err != nil {
+	if err := g.unread(held, wa); err != nil {
 		return nil, nil, err
 	}
 	sources, uses := wa.Result()
@@ -459,9 +461,9 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 }
 
 // unread marks on the watch every record the identities' own systems sent in
-// the period that no mapping could read and that names one of them, or that
-// was not kept to ask.
-func unread(held deadletter.Store, identities []string, from, to time.Time, wa *revoke.Watch) error {
+// the period that no mapping could read and that names one of them, or a key
+// it had opened, or that was not kept to ask.
+func (g *revokeEvidence) unread(held deadletter.Store, wa *revoke.Watch) error {
 	sources, err := held.Sources()
 	if err != nil {
 		return err
@@ -469,7 +471,7 @@ func unread(held deadletter.Store, identities []string, from, to time.Time, wa *
 	for _, s := range sources {
 		issuer, _, _ := strings.Cut(s.Source, "/")
 		var names []string
-		for _, id := range identities {
+		for _, id := range g.watched {
 			of, value, _ := strings.Cut(id, ":")
 			if of != issuer {
 				continue
@@ -483,7 +485,12 @@ func unread(held deadletter.Store, identities []string, from, to time.Time, wa *
 		if len(names) == 0 || !proof.ValidSource(s.Source) {
 			continue
 		}
-		named, gone, err := held.Unsettled(s.Source, from, to, func(record string) bool {
+		if issuer == "aws" {
+			for key := range g.on {
+				names = append(names, `"`+strings.TrimPrefix(key, "aws id ")+`"`)
+			}
+		}
+		named, gone, err := held.Unsettled(s.Source, g.win.From(), g.now, func(record string) bool {
 			record = strings.ToLower(record)
 			return slices.ContainsFunc(names, func(n string) bool {
 				return strings.Contains(record, strings.ToLower(n))
