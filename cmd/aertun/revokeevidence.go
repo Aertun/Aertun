@@ -137,7 +137,7 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 	// still is still a record.
 	from, to := win.Revoked.Add(-win.Lookback), now.Add(time.Second)
 	wa := revoke.New(win, watched)
-	if err := g.follow(sp, win.Revoked.Add(-proof.MaxRevocationLookback), to, wa); err != nil {
+	if err := g.follow(sp, win.Revoked.Add(-proof.RevocationOpenedSince), to, wa); err != nil {
 		return nil, err
 	}
 	hear := func(place string, at time.Time) {
@@ -631,7 +631,7 @@ func lasting(e telemetry.Event) []string {
 
 // follow finds every key the watched identities opened, and the ones opened
 // with those, each with the identity it goes back to, and every lasting id of
-// theirs. One that could not be recognised in use is lost. It reads thirty
+// theirs. One that could not be recognised in use is lost. It reads ninety
 // days back whatever the lookback, because a key outlives the quiet that
 // follows making it.
 func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.Watch) error {

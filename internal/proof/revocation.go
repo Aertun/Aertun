@@ -86,6 +86,11 @@ const MinRevocationPeriod = time.Hour
 const (
 	MaxRevocationGrace    = 24 * time.Hour
 	MaxRevocationLookback = 30 * 24 * time.Hour
+	// RevocationOpenedSince is how far back what an identity opened is
+	// followed: a key is told to be replaced within ninety days, by the
+	// benchmarks AWS accounts are measured with, and one it planted before
+	// that is named by nothing.
+	RevocationOpenedSince = 90 * 24 * time.Hour
 	MaxRevocationPeriod   = 31 * 24 * time.Hour
 	MinRevocationStretch  = time.Minute
 	MaxRevocationStretch  = 24 * time.Hour
@@ -212,8 +217,8 @@ type RevocationEvidence struct {
 	MinPeriod int `json:"min_period_seconds"`
 	// InGrace is the last time it was seen acting in the grace.
 	InGrace string `json:"last_in_grace,omitempty"`
-	// Later is the first use after the period, when one is known: the proof
-	// says nothing of it, and says that it is there.
+	// Later is the first use after the period, when one is known: nothing is
+	// proven of an identity that acted again.
 	Later string `json:"later_use,omitempty"`
 	// Opened is how far back the sessions and credentials it opened were
 	// looked for.
@@ -421,7 +426,7 @@ func (ev *RevocationEvidence) wellFormed() error {
 		return s == "" || err == nil && instant(at) == s && !at.Before(from) && at.Before(to)
 	}
 	if !within(ev.InGrace, revoked, from) || !within(ev.Later, until, until.Add(100*365*24*time.Hour)) ||
-		!within(ev.Opened, revoked.Add(-MaxRevocationLookback), revoked) {
+		!within(ev.Opened, revoked.Add(-RevocationOpenedSince), revoked) {
 		return fmt.Errorf("an act in the grace, one after the period, or how far back what it opened was " +
 			"looked for is dated outside where it belongs")
 	}
@@ -460,7 +465,9 @@ func (ev *RevocationEvidence) verdict() Verdict {
 	if ev.Uses > 0 {
 		return Refuted
 	}
-	if ev.period() < MinRevocationPeriod {
+	// Whatever the period says, an identity known to have acted after it had
+	// not stopped, and a period can be chosen to end just before.
+	if ev.period() < MinRevocationPeriod || ev.Later != "" {
 		return Inconclusive
 	}
 	watched := 0
@@ -543,7 +550,7 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 		noUse.Detail += fmt.Sprintf("; %d act(s) in the grace, the last at %s", inGrace, ev.InGrace)
 	}
 	if ev.Later != "" {
-		noUse.Detail += fmt.Sprintf("; it acted again at %s, after the period this covers", ev.Later)
+		noUse.Detail += fmt.Sprintf("; it acted again at %s, after the period this covers, so it had not stopped", ev.Later)
 	}
 	if ev.Opened != "" {
 		noUse.Detail += fmt.Sprintf("; what is done in a session it opened since %s counts as it", ev.Opened)

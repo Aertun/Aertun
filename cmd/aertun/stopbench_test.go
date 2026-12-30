@@ -749,6 +749,19 @@ var stops = []struct {
 		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot", func(p map[string]any) { p["n"] = 1 })
 		b.github(b.revoked.Add(2*time.Hour), "push", "triage-bot", func(p map[string]any) { p["n"] = 1 })
 	}},
+	{"a proof that ends just before it acted again", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), userARN, "AKIAONE")
+		b.args = []string{"--until", b.revoked.Add(2*time.Hour - time.Minute).Format(time.RFC3339)}
+	}},
+	{"a key it made for somebody else ten weeks ago", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-70*24*time.Hour), userARN, "AKIAONE",
+			opens("CreateAccessKey", map[string]any{"accessKey": map[string]any{"accessKeyId": "AKIAPLANTED"}}))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), "arn:aws:iam::"+benchAccount+":user/backup", "AKIAPLANTED")
+	}},
 	{"nobody had seen it", []string{benchUser}, unsure, func(b *stopBench) { b.busy(b.now) }},
 	{"one of two names never seen", []string{benchUser, "aws:arn:aws:iam::" + benchAccount + ":user/triage-old"}, unsigned,
 		func(b *stopBench) {
