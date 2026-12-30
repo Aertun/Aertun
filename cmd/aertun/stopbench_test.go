@@ -45,6 +45,8 @@ type stopBench struct {
 	rng          *rand.Rand
 	now, revoked time.Time
 	docs         map[string][]told
+	// args are what a case asks of the command beyond who and when.
+	args []string
 }
 
 // told is one record and when it reached this program.
@@ -364,6 +366,11 @@ var stops = []struct {
 		})
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
 	}},
+	{"asked up to a time its log has not been read to", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now.Add(-time.Hour))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.args = []string{"--stretch", "6h", "--until", b.now.Add(-16 * time.Minute).Format(time.RFC3339)}
+	}},
 	{"its region silent, another busy", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", in("eu-west-1"))
@@ -443,6 +450,7 @@ func TestStopBench(t *testing.T) {
 			for _, id := range c.who {
 				args = append(args, "--identity", id)
 			}
+			args = append(args, b.args...)
 			err := cmdProof(root, args)
 			got, why := unsigned, fmt.Sprint(err)
 			if _, serr := os.Stat(at); serr == nil {
