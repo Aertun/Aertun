@@ -61,7 +61,7 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		CheckSuite   *any   `json:"check_suite"`
 		Build        *any   `json:"build"`
 		Deployment   *any   `json:"deployment_status"`
-		Deployed     *any   `json:"deployment"`
+		Deployed     viaApp `json:"deployment"`
 		Reviewers    *any   `json:"reviewers"`
 		WorkflowJob  *struct {
 			RunID   json.Number `json:"run_id"`
@@ -73,6 +73,7 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 			Attempt    int         `json:"run_attempt"`
 			Started    string      `json:"run_started_at"`
 			Triggering login       `json:"triggering_actor"`
+			Actor      login       `json:"actor"`
 		} `json:"workflow_run"`
 		Comment      viaApp `json:"comment"`
 		Issue        viaApp `json:"issue"`
@@ -161,10 +162,15 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 	case "page_build":
 		follows = p.Build != nil
 	case "deployment":
-		ofRun = run != nil && p.Deployed != nil
+		// One a run makes is in the name of whoever asked for the run, and
+		// says that GitHub made it. One made by hand says nothing.
+		ofRun = run != nil && strings.HasPrefix(p.Deployed.Via.Slug, "github-")
 		follows = ofRun
 	case "deployment_status":
-		ofRun = run != nil && p.Deployment != nil
+		// A status does not say which it was, so only one by somebody the
+		// run is not of was surely set by hand.
+		ofRun = run != nil && p.Deployment != nil && (run.Actor.Login == "" || strings.HasSuffix(p.Sender.Login, "[bot]") ||
+			strings.EqualFold(p.Sender.Login, run.Actor.Login) || strings.EqualFold(p.Sender.Login, run.Triggering.Login))
 		follows = ofRun
 	case "deployment_review":
 		// A run asks for one on its way. Giving it is a person's act.

@@ -134,6 +134,11 @@ func run(action, trigger string, started time.Time) func(map[string]any) {
 	}
 }
 
+// byActions is a deployment a run made, in the name of whoever asked for it.
+func byActions(p map[string]any) {
+	p["deployment"] = map[string]any{"performed_via_github_app": map[string]any{"slug": "github-actions"}}
+}
+
 var stopsByOthers = []stop{
 	// A refusal shows a stop holding only for whoever had been let do it.
 	{"a session refused what only its opener could do", []string{benchUser}, unsure, func(b *stopBench) {
@@ -340,14 +345,24 @@ var stopsByOthers = []stop{
 		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
 		for i, event := range []string{"deployment_review", "deployment", "deployment_status"} {
 			b.github(b.revoked.Add(time.Duration(20+i)*time.Minute), event, "triage-bot", run("requested", "push", b.revoked.Add(-time.Minute)),
-				func(p map[string]any) { p[event], p["reviewers"] = map[string]any{}, []any{} })
+				byActions, func(p map[string]any) { p["reviewers"], p["deployment_status"] = []any{}, map[string]any{} })
 		}
 	}},
 	{"a run it began after the stop, of which only a deployment arrived", []string{"github:triage-bot"}, no, func(b *stopBench) {
 		b.busyGitHub(b.now)
 		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
 		b.github(b.revoked.Add(130*time.Minute), "deployment", "triage-bot", run("created", "push", b.revoked.Add(119*time.Minute)),
-			func(p map[string]any) { p["deployment"] = map[string]any{} })
+			byActions)
+	}},
+	{"a deployment's status it set by hand after the stop, of somebody else's run", []string{"github:triage-bot"}, no, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.github(b.revoked.Add(2*time.Hour), "deployment_status", "triage-bot", run("created", "push", b.revoked.Add(-time.Minute)), byActions,
+			func(p map[string]any) {
+				p["deployment_status"] = map[string]any{}
+				of := p["workflow_run"].(map[string]any)
+				of["actor"], of["triggering_actor"] = map[string]any{"login": "dana"}, map[string]any{"login": "dana"}
+			})
 	}},
 	{"a run set off by the end of one it began before the stop", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
 		b.busyGitHub(b.now)
