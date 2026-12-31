@@ -344,9 +344,12 @@
   <p><a href="{{.DocURL}}" rel="noopener noreferrer">Help with this screen</a>
     — the same link, in the same place, on every page.
     <a href="{{.DocsBase}}" rel="noopener noreferrer">All documentation</a>.</p>
-  <p>Aertun is free software under the GNU AGPL, version 3.
-    <a href="{{.SourceURL}}" rel="noopener noreferrer">Source code</a>.</p>
+  <p>{{template "source" .}}</p>
 </footer>
 </body>
 </html>
 {{end}}
+
+{{/* The licence's section 13: the source is offered to everybody a page is
+     served to, signed in or not, so the sign-in pages say it too. */}}
+{{define "source"}}Aertun is free software under the GNU AGPL, version 3. <a href="{{.SourceURL}}" rel="noopener noreferrer">Source code</a>.{{end}}

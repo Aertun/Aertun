@@ -43,6 +43,7 @@
       <form method="post" action="/signin/verify/report"><button type="submit" class="danger">This wasn't me</button></form>
     </div>
     <p class="help">Not now? <a href="/signout">Sign out</a>, and nothing this session started will continue.</p>{{end}}
+    <p class="help">{{template "source" .}}</p>
   </section>
 </main>
 </body>
