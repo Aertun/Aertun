@@ -28,7 +28,7 @@ jobs:
       # Node 24 for the TypeScript verifier (verifiers/typescript), which
       # the Go suite runs against the protocol's vectors and skips on
       # anything older; python3 for the Python one is on the runner.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       # The gofmt of the toolchain go.mod names, not whatever is on PATH.
@@ -76,7 +76,7 @@ jobs:
           python-version: |
             3.10
             3.14
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
       - name: Build, install and verify every vector
