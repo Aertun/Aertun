@@ -20,14 +20,19 @@ Version 0.2.3
 
   which reads the ninety days the store keeps unless told otherwise.  It opens
   the findings nobody has, opens again those marked fixed that had come back,
-  and starts no automation for either; one starts when it happens anew.  A
-  rule added since then reads those days for the first time, and may open
-  findings of its own.
+  and starts no automation for either.  When what it opened happens again, an
+  automation starts, unless a person has judged it benign or accepted it by
+  then.  A rule added since then reads those days for the first time, and may
+  open findings of its own.
+
+* What a newly added threat indicator finds in the past starts an automation
+  once it happens again.  Before, it never did.
 
 * Correlations count what comes in late.  An event up to a week old has the
   windows it falls in decided again; before, a source collected once a day
   beside a busy one was seldom correlated at all, and nothing said so.
-  Events older than that are counted, and the run says how many.
+  Events older than that are counted, and the run says how many, on the
+  command line and in the audit log.
 
 * A source connected with weeks of history no longer keeps every correlation
   waiting for weeks.  A window waits for late events an hour at most, except
@@ -43,7 +48,8 @@ Version 0.2.3
   in that way needs the command above.
 
 * An event store that was deleted and begun again, or put back from an older
-  copy, is read from where it stands.
+  copy, is read on from there, and what is stored in it afterwards is not
+  passed over.
 
 Version 0.2.2
 =============

@@ -276,32 +276,23 @@ func TestLookingAgainFindsWhatWasPassedOver(t *testing.T) {
 }
 
 // A finding looking back opens, which something new is about as well, is
-// one the automations are given.
+// one the automations are given, whichever of the two is read first.
 func TestWhatIsHappeningNowIsGivenToTheAutomationsWhileLookingBack(t *testing.T) {
-	root, rules := siemSite(t, failures("admin-dana", closedWindow(), 2))
-	sp, err := openSpool(root, spool.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	v, err := sp.View()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := finding.NewRegister()
-	reg.SetReadTo(detectCursor, v.Mark())
-	if err := finding.Save(findingsPath(root), reg, nil); err != nil {
-		t.Fatal(err)
-	}
-	appendEvents(t, root, failures("admin-dana", time.Now().UTC().Add(-5*time.Minute), 1))
-	sum, err := detectPass(root, rules, 0, 24*time.Hour, &Caller{Name: "somebody", Kind: audit.KindHuman}, sp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sum.New) != 1 || sum.Opened != 1 || sum.OpenedAgain != 0 {
-		t.Errorf("%d given to the automations, %d opened, %d by looking back", len(sum.New), sum.Opened, sum.OpenedAgain)
-	}
-	if n := timesSeen(t, root, rule, "admin-dana"); n != 3 {
-		t.Errorf("counted %d times", n)
+	for _, at := range []time.Time{time.Now().UTC().Add(-5 * time.Minute), closedWindow().Add(-time.Hour)} {
+		root, rules := siemSite(t, nil)
+		runRules(t, root, rules)
+		passedOver(t, root, failures("admin-dana", closedWindow(), 2))
+		appendEvents(t, root, failures("admin-dana", at, 1))
+		sum, err := pass(t, root, rules, 24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sum.New) != 1 || sum.Opened != 1 || sum.OpenedAgain != 0 {
+			t.Errorf("%d given to the automations, %d opened, %d by looking back", len(sum.New), sum.Opened, sum.OpenedAgain)
+		}
+		if n := timesSeen(t, root, rule, "admin-dana"); n != 3 {
+			t.Errorf("counted %d times", n)
+		}
 	}
 }
 
@@ -661,5 +652,261 @@ func TestRunsInBetweenFindWhatOneRunFinds(t *testing.T) {
 		if windows == 0 {
 			t.Errorf("%s: there was no window to miss", condition)
 		}
+	}
+}
+
+// What a person has judged is theirs: a finding looking back opened, and
+// somebody called expected, is not given to the automations when it happens.
+func TestWhatAPersonHasJudgedIsKeptFromTheAutomations(t *testing.T) {
+	for state, given := range map[string]int{"": 1, "benign": 0, "accepted": 0, "fixed": 1} {
+		root, rules := siemSite(t, failures("ordinary", closedWindow(), 1))
+		runRules(t, root, rules)
+		passedOver(t, root, failures("admin-backup", closedWindow().Add(-24*time.Hour), 1))
+		if sum, err := pass(t, root, rules, 72*time.Hour); err != nil || sum.OpenedAgain != 1 || len(sum.New) != 0 {
+			t.Fatalf("looking back: %+v %v", sum, err)
+		}
+		args := []string{"decide", theFinding(t, root, rule, "admin-backup").ID, state, "--because", "the backup account does this"}
+		if state == "accepted" {
+			args = append(args, "--until", time.Now().AddDate(0, 1, 0).Format("2006-01-02"))
+		}
+		if state != "" {
+			if err := cmdFinding(root, args); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		appendEvents(t, root, failures("admin-backup", time.Now().UTC(), 1))
+		if sum, err := pass(t, root, rules, 0); err != nil || len(sum.New) != given {
+			t.Errorf("a person said %q, and the automations were given %d findings: %v", state, len(sum.New), err)
+		}
+	}
+}
+
+// beside puts a rule that looks for few events beside the one that looks for
+// many. It waits for the slowest event there ever was, and the other must not
+// be taken back with it.
+func beside(t *testing.T, rules string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(rules, "quiet.yml"), []byte(strings.NewReplacer(
+		"corr.privileged-spray", "corr.quiet", "gte: 5", "lt: 1").Replace(sprayCorrelation)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// slowHistory is what a tool brings that is connected with weeks of history.
+func slowHistory() []labelled {
+	now := time.Now().UTC()
+	var out []labelled
+	for i := range 40 {
+		out = append(out, arrived(now, failures("somebody", now.Add(-25*24*time.Hour+time.Duration(i)*time.Hour), 1))...)
+	}
+	return out
+}
+
+func TestAWindowIsRaisedOnceBesideARuleThatWaitsForWeeks(t *testing.T) {
+	root, rules := corrSite(t, nil)
+	beside(t, rules)
+	appendEvents(t, root, failures("admin-dana", closedWindow().Add(-20*24*time.Hour), 5))
+	appendEvents(t, root, failures("ordinary", closedWindow(), 40))
+	runRules(t, root, rules)
+	appendEvents(t, root, slowHistory())
+	appendEvents(t, root, failures("admin-eve", closedWindow().Add(time.Hour), 5))
+	for range 3 {
+		runRules(t, root, rules)
+	}
+	// And the rule that looks for many does not wait for weeks with it.
+	got := correlated(t, root)
+	if len(got) != 2 {
+		t.Errorf("%d windows are found, not two", len(got))
+	}
+	for _, f := range got {
+		if f.Seen != 1 {
+			t.Errorf("the window about %s is counted %d times", f.Entity.Value, f.Seen)
+		}
+	}
+}
+
+// A device whose clock is hours ahead says its events happened after they
+// arrived. Stored late, they are read from when they arrived.
+func TestADeviceWhoseClockIsAheadIsCorrelatedWhenItIsStoredLate(t *testing.T) {
+	root, rules := corrSite(t, failures("ordinary", closedWindow(), 40))
+	runRules(t, root, rules)
+	w0 := closedWindow().Add(-3 * time.Hour)
+	appendEvents(t, root, arrived(w0.Add(-3*time.Hour), failures("admin-dana", w0, 5)))
+	runRules(t, root, rules)
+	if got := correlated(t, root); len(got) != 1 {
+		t.Errorf("five failures in one window, stored late: %+v", got)
+	}
+}
+
+// A window of weeks ago that looking back opened stays old news.
+func TestAnOldWindowStartsNoAutomationWhenASlowSourceIsConnected(t *testing.T) {
+	root, rules := corrSite(t, nil)
+	beside(t, rules)
+	appendEvents(t, root, failures("ordinary", closedWindow(), 40))
+	runRules(t, root, rules)
+	passedOver(t, root, failures("admin-dana", closedWindow().Add(-20*24*time.Hour), 5))
+	if sum, err := pass(t, root, rules, 60*24*time.Hour); err != nil || len(sum.New) != 0 || len(correlated(t, root)) != 1 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	appendEvents(t, root, slowHistory())
+	for range 3 {
+		if sum, err := pass(t, root, rules, 0); err != nil || len(sum.New) != 0 {
+			t.Fatalf("the automations were given %+v: %v", sum.New, err)
+		}
+	}
+}
+
+// What was raised is remembered as long as something stored late can have it
+// decided again, and no longer.
+func TestWhatWasRaisedIsRememberedAsLongAsItCanComeAgain(t *testing.T) {
+	root, rules := corrSite(t, nil)
+	w0 := closedWindow().Add(-6 * 24 * time.Hour)
+	appendEvents(t, root, failures("admin-old", closedWindow().Add(-30*24*time.Hour), 5))
+	appendEvents(t, root, failures("admin-dana", w0, 5))
+	appendEvents(t, root, failures("ordinary", closedWindow(), 40))
+	runRules(t, root, rules)
+	runRules(t, root, rules)
+	reg, _, err := finding.Load(findingsPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(reg.Windows()); n != 1 {
+		t.Errorf("%d windows are remembered, not the one of six days ago alone: %v", n, reg.Windows())
+	}
+	appendEvents(t, root, arrived(time.Now().UTC(), failures("admin-eve", w0, 1)))
+	runRules(t, root, rules)
+	for _, f := range correlated(t, root) {
+		if f.Seen != 1 {
+			t.Errorf("the window about %s is counted %d times", f.Entity.Value, f.Seen)
+		}
+	}
+}
+
+// The windows a version before 0.2.3 raised are taken over by the first run
+// that has a correlation to hold against them, and not lost before.
+func TestTheWindowsAnEarlierVersionRaisedAreTakenOver(t *testing.T) {
+	// Recent enough for the next run to decide it again.
+	root, rules := corrSite(t, failures("admin-dana", time.Now().UTC().Add(-45*time.Minute).Truncate(15*time.Minute), 5))
+	runRules(t, root, rules)
+	reg, cursors, err := finding.Load(findingsPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSONFile(correlatedPath(root), reg.Windows()); err != nil || len(reg.Windows()) != 1 {
+		t.Fatal(reg.Windows(), err)
+	}
+	reg.SetWindows(nil)
+	for _, p := range []string{detectCursor, intelCursor, correlateCursor} {
+		reg.SetReadTo(p, nil)
+	}
+	if err := finding.Save(findingsPath(root), reg, cursors); err != nil {
+		t.Fatal(err)
+	}
+	for _, ring := range []string{"off", "live"} {
+		if err := cmdDetect(root, []string{"ring", "corr.privileged-spray", ring, "--because", "tuning", "--rules", rules}); err != nil {
+			t.Fatal(err)
+		}
+		runRules(t, root, rules)
+		runRules(t, root, rules)
+	}
+	if got := correlated(t, root); len(got) != 1 || got[0].Seen != 1 {
+		t.Errorf("one window is counted %d times", got[0].Seen)
+	}
+	if fileExists(correlatedPath(root)) {
+		t.Error("the file is still there after it was taken over")
+	}
+}
+
+// What an indicator added today finds is as old as what looking back finds,
+// and is news when it happens again.
+func TestWhatANewIndicatorFoundIsNewsOnceItHappens(t *testing.T) {
+	root, rules := siemSite(t, []labelled{went("sam", "203.0.113.9", 3000, "connect")})
+	runRules(t, root, rules)
+	for _, bad := range []string{"203.0.113.9", "192.0.2.77"} {
+		if err := cmdIntel(root, []string{"add", bad, "--source", "cert"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sum, err := pass(t, root, rules, 0); err != nil || len(sum.New) != 0 {
+		t.Fatalf("what was found in the past was given to the automations: %+v %v", sum, err)
+	}
+	appendEvents(t, root, []labelled{went("sam", "203.0.113.9", 1, "connect")})
+	if sum, err := pass(t, root, rules, 0); err != nil || len(sum.New) != 1 {
+		t.Errorf("it happened, and the automations were given %d findings: %v", len(sum.New), err)
+	}
+}
+
+// An older copy of the store put back, which grew past what was read of the
+// newer one before the next run.
+func TestAnOlderCopyThatGrewIsRead(t *testing.T) {
+	root, rules := siemSite(t, nil)
+	add := func(who string, n int) {
+		sp, err := openSpool(root, spool.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Released and not closed, so that its last segment is still open.
+		defer sp.Release()
+		for _, e := range failures(who, time.Now().UTC(), n) {
+			if _, err := sp.Append(e.event); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	run := func() {
+		sp, err := openSpool(root, spool.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sp.Release()
+		if _, err := detectPass(root, rules, 0, 0, &Caller{Name: "somebody", Kind: audit.KindHuman}, sp); err != nil {
+			t.Error(err)
+		}
+	}
+	add("admin-a", 3)
+	run()
+	copied := filepath.Join(t.TempDir(), "copy")
+	if err := os.CopyFS(copied, os.DirFS(spoolDir(root))); err != nil {
+		t.Fatal(err)
+	}
+	add("admin-a", 6)
+	run()
+	if err := os.RemoveAll(spoolDir(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(spoolDir(root), os.DirFS(copied)); err != nil {
+		t.Fatal(err)
+	}
+	add("admin-newer", 20)
+	run()
+	if n := timesSeen(t, root, rule, "admin-newer"); n != 20 {
+		t.Errorf("%d of the 20 events stored after the copy was put back were read", n)
+	}
+}
+
+// Events too old for their windows to be decided again are counted where the
+// server's own runs are written down, too.
+func TestARunWritesDownWhatCameTooLate(t *testing.T) {
+	root, rules := corrSite(t, failures("ordinary", closedWindow(), 40))
+	runRules(t, root, rules)
+	// The two nobody correlates are not counted: none of them could matter.
+	appendEvents(t, root, arrived(time.Now().UTC(), append(failures("admin-dana", time.Now().UTC().Add(-9*24*time.Hour), 3),
+		went("sam", "203.0.113.9", 9*24*60, "connect"), went("sam", "203.0.113.9", 9*24*60, "connect"))))
+	if _, err := pass(t, root, rules, 0); err != nil {
+		t.Fatal(err)
+	}
+	all, err := audit.Read(auditPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := ""
+	for _, e := range all {
+		if e.Action == "detect.run" {
+			last = e.Detail["correlation_late"]
+		}
+	}
+	if last != "3" {
+		t.Errorf("the run says that %q events came too late, not 3", last)
 	}
 }

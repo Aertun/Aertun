@@ -101,22 +101,40 @@ func (v *View) Mark() Mark {
 	return out
 }
 
-// Trust is m without the places v cannot be at: a segment that ends before
-// what was read of it is not the one that was read, but an older copy put
-// back, or what is left once lines nobody counted were taken out. Such a
-// segment is read again from its start, for counting something twice is better than
-// passing it over.
+// Trust is m without the places that cannot have been reached in the files
+// as they are now: past a file's end, or in the middle of a line. Such a
+// segment is not the one that was read but an older copy put back, or one
+// that lines nobody counted were taken out of since. It is read again from
+// its start, for counting something twice is better than passing it over.
 func (v *View) Trust(m Mark) Mark {
 	if m == nil {
 		return nil
 	}
 	out := make(Mark, len(m))
 	for name, at := range m {
-		if end, held := v.ends[name]; !held || at <= end {
+		if _, held := v.ends[name]; !held || at == 0 || v.s.endsLine(name, at) {
 			out[name] = at
 		}
 	}
 	return out
+}
+
+// endsLine reports whether a place in a segment is where its file ends, or
+// one of its lines. The file is asked and not the index, which does not know
+// of the lines a writer that was cut off left behind.
+func (s *Spool) endsLine(name string, at int64) bool {
+	f, err := os.Open(filepath.Join(s.dir, name))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	var last [1]byte
+	_, err = f.ReadAt(last[:], at-1) // fails past its end
+	return err == nil && (at == st.Size() || last[0] == '\n')
 }
 
 // placed is an event and where it stands.

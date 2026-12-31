@@ -263,7 +263,7 @@ func prepareCorrelations(dir string, rules []detect.Rule,
 		// the events themselves and not guessed from the usual delay: a
 		// source collected once a day disappears in the average of a busy
 		// one. Only an event a correlation counts can change a window, so a
-		// late one that none does costs nothing.
+		// late one of another kind costs nothing.
 		if read != nil {
 			oldest := prev
 			if err := view.Read([]spool.Wanted{{Past: read}}, func(_ spool.Place, e telemetry.Event) error {
@@ -419,7 +419,10 @@ func (c *correlations) finish(root string, reg *finding.Register, view *spool.Vi
 			delete(raised, k)
 		}
 	}
-	cursors[correlateCursor] = c.watermark
+	// Forwards only. One place is kept for all of them, and the first rule to
+	// wait for a slow source would take the others back over windows they have
+	// decided and forgotten.
+	cursors[correlateCursor] = later(cursors[correlateCursor], c.watermark)
 	reg.SetReadTo(correlateCursor, view.Mark())
 	reg.SetWindows(raised)
 	return c.run, nil

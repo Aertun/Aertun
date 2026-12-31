@@ -355,3 +355,36 @@ func TestAPlaceTheStoreCannotBeAtIsNotTrusted(t *testing.T) {
 		t.Error("a reader that kept no place has one")
 	}
 }
+
+// An older copy put back may have grown past the old place, and then that is
+// in the middle of a line. A segment whose uncounted lines were read is still
+// the one that was read, though it ends before them when it is last again.
+func TestAPlaceIsHeldAgainstTheFileItself(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name, content string
+		counted, at   int64
+		trusted       bool
+	}{
+		{"where a line ends", "aa\nbbbb\nc\n", 10, 8, true},
+		{"in the middle of a line", "aa\nbbbb\nc\n", 10, 5, false},
+		{"at its start", "aa\n", 3, 0, true},
+		{"at its end", "aa\nbbbb\n", 8, 8, true},
+		{"at the end of what is not counted", "aa\nbbbb\n", 3, 8, true},
+		{"at the end of half a line", "aa\nbb", 3, 5, true},
+		{"past its end", "aa\n", 3, 8, false},
+	} {
+		s, err := Open(t.TempDir(), Options{Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(s.dir, "x.jsonl"), []byte(c.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		v := &View{s: s, ends: Mark{"x.jsonl": c.counted}}
+		got := v.Trust(Mark{"x.jsonl": c.at, "gone.jsonl": 7})
+		if _, held := got["x.jsonl"]; held != c.trusted || got["gone.jsonl"] != 7 {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}

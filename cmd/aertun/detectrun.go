@@ -520,6 +520,16 @@ func detectPass(root, rulesAt string, since, again time.Duration, caller *Caller
 		return nil, err
 	}
 	opened += corrRun.Opened + intelOpened
+	// What a person has judged is theirs, and what they said is in the audit
+	// log and not in the register.
+	var decided []finding.Decision
+	if len(fresh) > 0 {
+		said, err := audit.Read(auditPath(root))
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		decided = finding.FromAudit(said)
+	}
 	// Before the register, which is written last: once it is, the run counts
 	// as done, and nothing that can still fail may keep what it found from
 	// the automations.
@@ -531,8 +541,11 @@ func detectPass(root, rulesAt string, since, again time.Duration, caller *Caller
 	if err := finding.Save(path, reg, cursors); err != nil {
 		return nil, err
 	}
-	// What a version before 0.2.3 kept beside the register is in it now.
-	_ = os.Remove(correlatedPath(root))
+	// What a version before 0.2.3 kept beside the register is in it now, or
+	// will be once there is a correlation that reads it.
+	if reg.Windows() != nil {
+		_ = os.Remove(correlatedPath(root))
+	}
 	var raised []finding.Finding
 	for _, f := range reg.All(now) {
 		if !before[f.ID] {
@@ -543,10 +556,11 @@ func detectPass(root, rulesAt string, since, again time.Duration, caller *Caller
 		"rules": strconv.Itoa(len(rules)), "events": strconv.Itoa(events),
 		"matches": strconv.Itoa(matches), "opened": strconv.Itoa(opened),
 		"suppressed": strconv.Itoa(suppressed), "off": strconv.Itoa(off),
-		"correlations":   strconv.Itoa(corrRun.Rules),
-		"correlated":     strconv.Itoa(corrRun.Hits),
-		"indicators":     strconv.Itoa(held.Len()),
-		"indicator_hits": strconv.Itoa(intelHit),
+		"correlations":     strconv.Itoa(corrRun.Rules),
+		"correlated":       strconv.Itoa(corrRun.Hits),
+		"correlation_late": strconv.Itoa(corrRun.Late),
+		"indicators":       strconv.Itoa(held.Len()),
+		"indicator_hits":   strconv.Itoa(intelHit),
 	}
 	if again > 0 {
 		detail["again"], detail["opened_again"] = again.String(), strconv.Itoa(len(back))
@@ -571,8 +585,10 @@ func detectPass(root, rulesAt string, since, again time.Duration, caller *Caller
 		// let them in by — Kinds lists no such field — so the exclusion is
 		// made here, where what the automations see of a run is collected,
 		// rather than left to every author to remember.
-		if fresh[finding.Key(f.Kind, f.Source, f.Entity)] && f.State == finding.Open && !f.Trial {
-			sum.New = append(sum.New, f)
+		if fresh[finding.Key(f.Kind, f.Source, f.Entity)] && !f.Trial {
+			if f = finding.Apply(f, decided); f.State == finding.Open {
+				sum.New = append(sum.New, f)
+			}
 		}
 	}
 	return sum, nil

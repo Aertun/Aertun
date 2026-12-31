@@ -98,8 +98,9 @@ func intelFinding(h indicator.Hit, e telemetry.Event) finding.Finding {
 }
 
 // intelSweep reads the events of a view that are wanted for a set of
-// indicators and records what it finds. It returns events read, hits,
-// findings opened and the latest arrival seen.
+// indicators and records what it finds, as what happened before anybody
+// looked: the automations are given it when it happens again. It returns
+// events read, hits, findings opened and the latest arrival seen.
 func intelSweep(view *spool.View, wanted spool.Wanted, set *indicator.Set, reg *finding.Register) (
 	events, hits, opened int, through time.Time, err error) {
 
@@ -108,7 +109,9 @@ func intelSweep(view *spool.View, wanted spool.Wanted, set *indicator.Set, reg *
 		through = later(through, e.Received)
 		for _, h := range set.Match(e) {
 			hits++
-			if _, isNew := reg.Record(intelFinding(h, e), e.Time); isNew {
+			f := intelFinding(h, e)
+			f.Past = true
+			if _, isNew := reg.Record(f, e.Time); isNew {
 				opened++
 			}
 		}
