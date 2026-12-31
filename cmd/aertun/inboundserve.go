@@ -87,7 +87,7 @@ func detectInServer(root string, sp *spool.Spool) {
 // many findings it opened.
 func detectAs(root string, sp *spool.Spool, name string) (int, error) {
 	caller := &Caller{Name: name, Kind: audit.KindService, Verified: true}
-	sum, err := detectPass(root, "", 0, caller, sp)
+	sum, err := detectPass(root, "", 0, 0, caller, sp)
 	if errors.Is(err, errNoRules) {
 		return 0, nil
 	}

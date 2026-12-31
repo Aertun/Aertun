@@ -32,11 +32,18 @@ import (
 // Ledger is the register on disk, with where each producer has got to.
 type Ledger struct {
 	Findings []Finding `json:"findings"`
-	// Cursors are, per producer, the arrival time it has processed up to. A
-	// detection run over the event store starts from its cursor, so running
-	// it twice does not count the same event twice — which would inflate
-	// Seen, and Seen is part of the weight.
+	// Cursors are, per producer, the latest arrival it has processed. It is
+	// what is shown, and where a producer that has kept no place starts:
+	// versions before 0.2.3 kept nothing else.
 	Cursors map[string]time.Time `json:"cursors,omitempty"`
+	// Read is, per producer, how much of each segment of the event store it
+	// has read. A detection run reads what is past it, so running it twice
+	// does not count the same event twice — which would inflate Seen, and
+	// Seen is part of the weight — and nothing stored since the last run is
+	// passed over, whatever arrival time it carries.
+	Read map[string]map[string]int64 `json:"read,omitempty"`
+	// Windows are the correlated windows already among the findings.
+	Windows map[string]time.Time `json:"windows,omitempty"`
 }
 
 // MaxFindings bounds the register.
@@ -76,6 +83,12 @@ func Load(path string) (*Register, map[string]time.Time, error) {
 	for k, v := range l.Cursors {
 		cursors[k] = v
 	}
+	for k, v := range l.Read {
+		if v != nil {
+			reg.SetReadTo(k, v)
+		}
+	}
+	reg.windows = l.Windows
 	return reg, cursors, nil
 }
 
@@ -91,7 +104,7 @@ func Save(path string, reg *Register, cursors map[string]time.Time) error {
 				"register was not written so the cause can be found",
 			reg.Len(), MaxFindings)
 	}
-	l := Ledger{Cursors: cursors}
+	l := Ledger{Cursors: cursors, Read: reg.read, Windows: reg.windows}
 	for _, f := range reg.byKey {
 		l.Findings = append(l.Findings, *f)
 	}

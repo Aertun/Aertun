@@ -450,6 +450,55 @@ Unreleased
   so nothing stored goes unread and what it raises reaches the
   automations.
 
+Version 0.2.3
+=============
+
+* Security: the detection rules, the correlations and the threat indicators
+  could pass events over for good.  A run remembered the latest arrival time
+  it had read, and events are not stored in the order they arrive: a
+  scheduled collection gives all it brings the time it began.  When a
+  webhook's events were stored and read while a collection waited or was
+  under way, or a delivery was stored late because the store had failed, what
+  was stored after them with an earlier time was never read.  A run now
+  remembers its place in the store, not a time.  The events themselves were
+  always stored: hunts, evidence exports and revocation proofs read them.
+
+  To have what an earlier version passed over read now, run once
+
+      aertun detect run --again 2160h
+
+  which reads the ninety days the store keeps unless told otherwise.  It opens
+  the findings nobody has, opens again those marked fixed that had come back,
+  and starts no automation for either.  When a finding it opened for the first
+  time happens again, an automation starts, unless a person has triaged it,
+  accepted it or judged it benign by then.  A rule added since then reads those days for the first time, and may
+  open findings of its own.
+
+* What a newly added threat indicator finds in the past starts an automation
+  once it happens again.  Before, it never did.
+
+* Correlations count what comes in late.  An event up to a week old has the
+  windows it falls in decided again; before, a source collected once a day
+  beside a busy one was seldom correlated at all, and nothing said so.
+  Events older than that are counted, and the run says how many, on the
+  command line and in the audit log.
+
+* A source connected with weeks of history no longer keeps every correlation
+  waiting for weeks.  A window waits for late events an hour at most, except
+  in a rule that looks for fewer than a number, or exactly it.
+
+* A finding that had come back after it was marked fixed read "fixed" again
+  when an older event about it was read later.  It stays open.
+
+* A detection run that stopped half-way, over a file it could not read or
+  write or a full disk, could keep what it had found from the automations,
+  or never read what Aertun itself had recorded since the run before it.
+  The next run now does both.  What a run of an earlier version left unread
+  in that way needs the command above.
+
+* An event store that was deleted and begun again, or put back from an older
+  copy, is read on from there, and what is stored in it afterwards is not
+  passed over.
 
 Version 0.2.2
 =============
