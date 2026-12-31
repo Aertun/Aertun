@@ -219,6 +219,53 @@ func (b *stopBench) entra(at time.Time, who string, code int) {
 		"userId": who, "appDisplayName": "Portal", "status": map[string]any{"errorCode": code}})
 }
 
+func (b *stopBench) okta(at time.Time, who, event, result, reason string) {
+	b.tell("okta/system", at.Add(time.Minute), map[string]any{"uuid": fmt.Sprint(b.rng.Uint64()), "published": at.UTC().Format(time.RFC3339),
+		"eventType": event, "displayMessage": event, "actor": map[string]any{"id": who, "alternateId": who},
+		"outcome": map[string]any{"result": result, "reason": reason}})
+}
+
+func (b *stopBench) duo(at time.Time, who, result, reason string) {
+	b.tell("duo/auth", at.Add(time.Minute), map[string]any{"txid": fmt.Sprint(b.rng.Uint64()), "isotimestamp": at.UTC().Format(time.RFC3339),
+		"user": map[string]any{"key": who, "name": who}, "application": map[string]any{"name": "vpn"}, "result": result, "reason": reason})
+}
+
+func (b *stopBench) kube(at time.Time, who, verb, space string, code int) {
+	b.tell("kubernetes/audit", at.Add(time.Second), map[string]any{"auditID": fmt.Sprint(b.rng.Uint64()),
+		"requestReceivedTimestamp": at.UTC().Format(time.RFC3339Nano), "user": map[string]any{"username": who}, "verb": verb,
+		"objectRef": map[string]any{"resource": "secrets", "namespace": space}, "responseStatus": map[string]any{"code": code}})
+}
+
+// every is everybody else at work in a system, from before the stop to now.
+func (b *stopBench) every(f func(at time.Time)) {
+	for at := b.revoked.Add(-3 * time.Hour); at.Before(b.now); at = at.Add(13 * time.Minute) {
+		f(at)
+	}
+}
+
+// plants makes the user make another user a key.
+func (b *stopBench) plants(at time.Time) {
+	b.aws(at, userARN, "AKIAONE", asked(map[string]any{"userName": "backup"}),
+		opens("CreateAccessKey", map[string]any{"accessKey": map[string]any{"accessKeyId": "AKIAPLANTED"}}))
+}
+
+const (
+	backupARN  = "arn:aws:iam::" + benchAccount + ":user/backup"
+	deployARN  = "arn:aws:sts::" + benchAccount + ":assumed-role/deploy/s"
+	benchKube  = "kubernetes:system:serviceaccount:a:bot"
+	danaDev    = "arn:aws:sts::" + benchAccount + ":assumed-role/AWSReservedSSO_Dev_1a2b/dana@acme.example"
+	danaAdmin  = "arn:aws:sts::" + benchAccount + ":assumed-role/AWSReservedSSO_Admin_3c4d/dana@acme.example"
+	serviceKey = "ACCAEXAMPLE1"
+)
+
+func switchedFrom(arn string) func(map[string]any) {
+	return func(r map[string]any) {
+		r["eventName"], r["eventSource"] = "SwitchRole", "signin.amazonaws.com"
+		r["responseElements"] = map[string]any{"SwitchRole": "Success"}
+		r["additionalEventData"] = map[string]any{"SwitchFrom": arn}
+	}
+}
+
 func (b *stopBench) busyEntra(until time.Time) {
 	for at := b.revoked.Add(-3 * time.Hour); at.Before(until); at = at.Add(13 * time.Minute) {
 		b.entra(at, "u-9", 0)
@@ -554,13 +601,13 @@ var stops = []struct {
 		b.aws(b.revoked.Add(-26*time.Hour), userARN, "", awsCall("ConsoleLogin", "signin"), in("eu-north-1"),
 			answered(map[string]any{"ConsoleLogin": "Success"}))
 	}},
-	{"refused something new after the period", []string{benchUser}, yes, func(b *stopBench) {
+	{"refused something new after the period", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
 		b.aws(b.revoked.Add(3*time.Hour), userARN, "AKIAONE", failed("AccessDenied"), awsCall("ListUsers", "iam"))
 		b.args = []string{"--until", b.revoked.Add(2 * time.Hour).Format(time.RFC3339)}
 	}},
-	{"a login it made for a new joiner, who chose their own password", []string{benchUser}, yes, func(b *stopBench) {
+	{"a login it made for another user, who changed the password themselves", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
 		joiner := map[string]any{"userName": "newjoiner"}
 		b.aws(b.revoked.Add(-10*24*time.Hour), userARN, "AKIAONE", opens("CreateLoginProfile", nil), asked(joiner))
@@ -761,6 +808,186 @@ var stops = []struct {
 			opens("CreateAccessKey", map[string]any{"accessKey": map[string]any{"accessKeyId": "AKIAPLANTED"}}))
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
 		b.aws(b.revoked.Add(2*time.Hour), "arn:aws:iam::"+benchAccount+":user/backup", "AKIAPLANTED")
+	}},
+	{"refused in a region what another let it do", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.busy(b.now, in("ap-south-1"))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", awsCall("DescribeInstances", "ec2"))
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", awsCall("DescribeInstances", "ec2"), in("ap-south-1"), failed("Client.UnauthorizedOperation"))
+	}},
+	{"refused in a namespace what another let it do", []string{benchKube}, unsure, func(b *stopBench) {
+		b.every(func(at time.Time) { b.kube(at, "admin", "get", "a", 200) })
+		b.kube(b.revoked.Add(-time.Hour), benchKube[11:], "list", "a", 200)
+		b.kube(b.revoked.Add(2*time.Hour), benchKube[11:], "list", "kube-system", 403)
+	}},
+	{"a service account turned away from what it did before", []string{benchKube}, yes, func(b *stopBench) {
+		b.every(func(at time.Time) { b.kube(at, "admin", "get", "a", 200) })
+		b.kube(b.revoked.Add(-time.Hour), benchKube[11:], "list", "a", 200)
+		b.kube(b.revoked.Add(2*time.Hour), benchKube[11:], "list", "a", 403)
+		b.kube(b.revoked.Add(3*time.Hour), benchKube[11:], "list", "b", 401)
+	}},
+	{"a key it made for somebody else, refused and so working", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.plants(b.revoked.Add(-time.Hour))
+		b.aws(b.revoked.Add(2*time.Hour), backupARN, "AKIAPLANTED", awsCall("ListUsers", "iam"), failed("AccessDenied"))
+	}},
+	{"a key it made for somebody else, turned off", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.plants(b.revoked.Add(-time.Hour))
+		b.aws(b.revoked.Add(2*time.Hour), backupARN, "AKIAPLANTED", failed("InvalidClientTokenId"))
+	}},
+	{"a key it made for somebody else, used minutes ago", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.plants(b.revoked.Add(-time.Hour))
+		b.aws(b.now.Add(-5*time.Minute), backupARN, "AKIAPLANTED")
+	}},
+	{"an old key of another user it turned on again", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", awsCall("UpdateAccessKey", "iam"),
+			asked(map[string]any{"userName": "backup", "accessKeyId": "AKIAOLD", "status": "Active"}))
+		b.aws(b.revoked.Add(2*time.Hour), backupARN, "AKIAOLD")
+	}},
+	{"an old key of another user it turned off", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", awsCall("UpdateAccessKey", "iam"),
+			asked(map[string]any{"userName": "backup", "accessKeyId": "AKIAOLD", "status": "Inactive"}))
+	}},
+	{"a role given out again minutes ago", []string{benchRole}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), role("run-1"), "ASIAONE")
+		b.aws(b.now.Add(-5*time.Minute), otherARN, "AKIAOTHER", opens("AssumeRole", opened(benchAccount, "triage", "ASIANEW")))
+	}},
+	{"refused something new minutes ago", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.now.Add(-5*time.Minute), userARN, "AKIAONE", awsCall("ListUsers", "iam"), failed("AccessDenied"))
+	}},
+	{"a second name seen only turned away, its system silent since", []string{benchUser, "entra:u-1"}, unsigned, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.entra(b.revoked.Add(6*time.Minute), "u-1", 50057)
+	}},
+	{"its second factor refused at Okta", []string{"okta:00u1"}, unsure, func(b *stopBench) {
+		b.every(func(at time.Time) { b.okta(at, "00u9", "user.session.start", "SUCCESS", "") })
+		b.okta(b.revoked.Add(-time.Hour), "00u1", "user.session.start", "SUCCESS", "")
+		b.okta(b.revoked.Add(2*time.Hour), "00u1", "user.authentication.auth_via_mfa", "FAILURE", "INVALID_CREDENTIALS")
+	}},
+	{"somebody typing its name at Okta", []string{"okta:00u1"}, yes, func(b *stopBench) {
+		b.every(func(at time.Time) { b.okta(at, "00u9", "user.session.start", "SUCCESS", "") })
+		b.okta(b.revoked.Add(-time.Hour), "00u1", "user.session.start", "SUCCESS", "")
+		b.okta(b.revoked.Add(2*time.Hour), "00u1", "user.session.start", "FAILURE", "INVALID_CREDENTIALS")
+	}},
+	{"nobody answering its second factor at Duo", []string{"duo:DU1"}, unsure, func(b *stopBench) {
+		b.every(func(at time.Time) { b.duo(at, "DU9", "success", "user_approved") })
+		b.duo(b.revoked.Add(-time.Hour), "DU1", "success", "user_approved")
+		b.duo(b.revoked.Add(2*time.Hour), "DU1", "denied", "no_response")
+	}},
+	{"a login it made, whose password it changed as that user", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-20*time.Hour), userARN, "AKIAONE", opens("CreateLoginProfile", nil), asked(map[string]any{"userName": "backup"}))
+		b.aws(b.revoked.Add(-19*time.Hour), backupARN, "", awsCall("ChangePassword", "iam"))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), backupARN, "ASIACONSOLE")
+	}},
+	{"a password it set, reset an hour before the stop", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-2*time.Hour), userARN, "AKIAONE", awsCall("UpdateLoginProfile", "iam"), asked(map[string]any{"userName": "backup"}))
+		b.aws(b.revoked.Add(-time.Hour), otherARN, "AKIAOTHER", awsCall("UpdateLoginProfile", "iam"), asked(map[string]any{"userName": "backup"}))
+	}},
+	{"a password it set, reset the day before the stop", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-26*time.Hour), userARN, "AKIAONE", awsCall("UpdateLoginProfile", "iam"), asked(map[string]any{"userName": "backup"}))
+		b.aws(b.revoked.Add(-25*time.Hour), otherARN, "AKIAOTHER", awsCall("UpdateLoginProfile", "iam"), asked(map[string]any{"userName": "backup"}))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+	}},
+	{"a service's own credential it made, since deleted", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-10*24*time.Hour), userARN, "AKIAONE", awsCall("CreateServiceSpecificCredential", "iam"),
+			asked(map[string]any{"userName": "backup", "serviceName": "bedrock.amazonaws.com"}),
+			answered(map[string]any{"serviceSpecificCredential": map[string]any{"serviceSpecificCredentialId": serviceKey}}))
+		b.aws(b.revoked.Add(-9*24*time.Hour), otherARN, "AKIAOTHER", awsCall("DeleteServiceSpecificCredential", "iam"),
+			asked(map[string]any{"userName": "backup", "serviceSpecificCredentialId": serviceKey}))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+	}},
+	{"two of a service's credentials, one of them deleted", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		for _, id := range []string{serviceKey, "ACCAEXAMPLE2"} {
+			b.aws(b.revoked.Add(-10*24*time.Hour), userARN, "AKIAONE", awsCall("CreateServiceSpecificCredential", "iam"),
+				asked(map[string]any{"userName": "backup", "serviceName": "bedrock.amazonaws.com"}),
+				answered(map[string]any{"serviceSpecificCredential": map[string]any{"serviceSpecificCredentialId": id}}))
+		}
+		b.aws(b.revoked.Add(-9*24*time.Hour), otherARN, "AKIAOTHER", awsCall("DeleteServiceSpecificCredential", "iam"),
+			asked(map[string]any{"userName": "backup", "serviceSpecificCredentialId": serviceKey}))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+	}},
+	{"a session it opened, taken to the console under another key", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", opens("AssumeRole", opened(benchAccount, "deploy", "ASIADEPLOY")))
+		b.aws(b.revoked.Add(2*time.Hour), deployARN, "ASIACONSOLE")
+	}},
+	{"a session of the same name that somebody else opened", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", opens("AssumeRole", opened(benchAccount, "deploy", "ASIADEPLOY")))
+		b.aws(b.revoked.Add(time.Hour), otherARN, "AKIAOTHER", opens("AssumeRole", opened(benchAccount, "deploy", "ASIATHEIRS")))
+		b.aws(b.revoked.Add(2*time.Hour), deployARN, "ASIATHEIRS")
+	}},
+	{"a role it switched to in the console before the stop", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(-50*time.Minute), deployARN, "", switchedFrom(userARN))
+		b.aws(b.revoked.Add(2*time.Hour), deployARN, "ASIACONSOLE")
+	}},
+	{"a role it switched to in the console after the stop", []string{benchUser}, no, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(2*time.Hour), deployARN, "", switchedFrom(userARN))
+	}},
+	{"a sign-in to the console in the grace, its region silent since", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(3*time.Minute), userARN, "", awsCall("ConsoleLogin", "signin"), in("eu-west-1"), answered(map[string]any{"ConsoleLogin": "Success"}))
+	}},
+	{"a session a key it had made opened, in an account not collected", []string{benchUser}, unsure, func(b *stopBench) {
+		b.busy(b.now)
+		b.plants(b.revoked.Add(-time.Hour))
+		b.aws(b.revoked.Add(-50*time.Minute), backupARN, "AKIAPLANTED", opens("AssumeRole", opened(farAccount, "deploy", "ASIAFAR")))
+	}},
+	{"a job started again and nothing says by whom", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.github(b.revoked.Add(2*time.Hour), "workflow_job", "triage-bot", func(p map[string]any) {
+			p["action"], p["workflow_job"] = "queued", map[string]any{"run_id": 77, "run_attempt": 2}
+		})
+	}},
+	{"a job somebody else started again", []string{"github:triage-bot"}, yes, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		at := b.revoked.Add(2 * time.Hour)
+		b.github(at, "workflow_job", "triage-bot", func(p map[string]any) {
+			p["action"], p["workflow_job"] = "queued", map[string]any{"run_id": 77, "run_attempt": 2}
+		})
+		b.github(at.Add(time.Minute), "workflow_run", "dana", again("completed", at), func(p map[string]any) {
+			p["workflow_run"].(map[string]any)["triggering_actor"] = map[string]any{"login": "dana"}
+		})
+	}},
+	{"a user that stopped, and people of Identity Center at work", []string{benchUser}, yes, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		for i := range 550 {
+			at := b.revoked.Add(6*time.Minute + time.Duration(i)*24*time.Second)
+			b.aws(at, "", "", awsCall("GetRoleCredentials", "sso"), kind(map[string]any{"type": "IdentityCenterUser", "accountId": benchAccount,
+				"onBehalfOf": map[string]any{"userId": "544894e8-80c1-707f-60e3-3ba6510dfac1"}, "credentialId": "k"}))
+			b.aws(at, "", "", awsCall("Authenticate", "sso"), kind(map[string]any{"type": "Unknown", "accountId": benchAccount, "userName": "sam"}))
+		}
+	}},
+	{"a record nobody could read three weeks into a month", []string{benchUser}, yes, func(b *stopBench) {
+		b.revoked = b.now.AddDate(0, 0, -20)
+		for at := b.revoked.Add(-3 * time.Hour); at.Before(b.now); at = at.Add(50 * time.Minute) {
+			b.aws(at, otherARN, "AKIAOTHER")
+		}
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		b.aws(b.revoked.Add(24*time.Hour), otherARN, "AKIAOTHER", noARN)
+		b.aws(b.now.Add(-time.Hour), otherARN, "AKIAOTHER", noARN)
 	}},
 	{"nobody had seen it", []string{benchUser}, unsure, func(b *stopBench) { b.busy(b.now) }},
 	{"one of two names never seen", []string{benchUser, "aws:arn:aws:iam::" + benchAccount + ":user/triage-old"}, unsigned,

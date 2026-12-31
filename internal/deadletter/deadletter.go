@@ -27,6 +27,7 @@ package deadletter
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -35,6 +36,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"time"
 
@@ -46,7 +48,9 @@ import (
 const (
 	MaxRecord    = 64 << 10
 	MaxPerSource = 1000
-	MaxAge       = 14 * 24 * time.Hour
+	// MaxAge is as far back as a revocation proof may ask: a record let go
+	// sooner is one it can no longer ask whether it names somebody.
+	MaxAge = 90 * 24 * time.Hour
 	// CountDays is how long the daily counts are kept.
 	CountDays = 120
 )
@@ -103,20 +107,21 @@ var keyID = regexp.MustCompile(`^(AKIA|ASIA)[0-9A-Z]{16}$`)
 func mask(v any) any {
 	switch x := v.(type) {
 	case string:
-		spans := secret.Spans(x)
+		// The detector looks for one kind of secret after another, so what it
+		// finds is in no order, and two kinds may find the same words.
+		spans := slices.DeleteFunc(secret.Spans(x), func(sp [2]int) bool { return keyID.MatchString(x[sp[0]:sp[1]]) })
 		if len(spans) == 0 {
 			return x
 		}
+		slices.SortFunc(spans, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
 		var b bytes.Buffer
 		at := 0
 		for _, sp := range spans {
-			b.WriteString(x[at:sp[0]])
-			if found := x[sp[0]:sp[1]]; keyID.MatchString(found) {
-				b.WriteString(found)
-			} else {
+			if sp[0] >= at {
+				b.WriteString(x[at:sp[0]])
 				b.WriteString("[secret]")
 			}
-			at = sp[1]
+			at = max(at, sp[1])
 		}
 		b.WriteString(x[at:])
 		return b.String()

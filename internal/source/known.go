@@ -53,6 +53,9 @@ func Known() []Source {
 	}
 }
 
+// openSession is what a log of sign-ins leaves out.
+const openSession = "what is done in a session that was already open"
+
 // cloudTrail is AWS's API audit trail.
 func cloudTrail() Source {
 	return Source{
@@ -65,11 +68,14 @@ func cloudTrail() Source {
 		Actor: "userIdentity.arn",
 		// AWS's own services act for themselves without an ARN.
 		Service: "userIdentity.invokedBy", Principal: "userIdentity.principalId",
-		// A pod's web identity, a person's SAML sign-in and a caller from
-		// another account have a principal and no ARN here.
+		// A pod's web identity, a person's SAML sign-in, a caller from
+		// another account and a person of IAM Identity Center have no ARN
+		// here.
 		Elsewhere: &Elsewhere{Kind: "userIdentity.type",
-			Kinds:  []string{"WebIdentityUser", "SAMLUser", "AWSAccount"},
-			Actors: []string{"userIdentity.principalId", "userIdentity.accountId"}},
+			Kinds: []string{"WebIdentityUser", "SAMLUser", "AWSAccount",
+				"IdentityCenterUser", "BuilderIdUser", "Directory", "Unknown"},
+			Actors: []string{"userIdentity.principalId", "userIdentity.onBehalfOf.userId",
+				"userIdentity.userName", "userIdentity.accountId"}},
 		Target:  "eventSource",
 		Message: "eventName",
 		// CloudTrail reports failure by the presence of an error code
@@ -96,6 +102,20 @@ func cloudTrail() Source {
 			// Whose credential a call made, and in which account.
 			"requestParameters.userName as made_for",
 			"requestParameters.targetPrincipal as made_in",
+			// A session is taken to the console under its own name with
+			// another key, and a person switching role there is named by the
+			// role and only here by themselves.
+			"responseElements.federatedUser.arn as made_federated",
+			"additionalEventData.SwitchFrom as switched_from",
+			// Which key or credential a call turned on, off or deleted.
+			"requestParameters.accessKeyId as named_key",
+			"requestParameters.status as set_status",
+			"responseElements.serviceSpecificCredential.serviceSpecificCredentialId as made_service_id",
+			"requestParameters.serviceSpecificCredentialId as named_service_id",
+			"responseElements.sSHPublicKey.sSHPublicKeyId as made_ssh_id",
+			"requestParameters.sSHPublicKeyId as named_ssh_id",
+			"responseElements.certificate.certificateId as made_cert_id",
+			"requestParameters.certificateId as named_cert_id",
 			// A failed console sign-in has no error code: this says so.
 			"responseElements.ConsoleLogin as signin"},
 		// A refusal shows a stop holding only when the very same was
@@ -133,7 +153,8 @@ func entraSignIn() Source {
 			"clientAppUsed", "conditionalAccessStatus",
 			"riskLevelDuringSignIn", "location.countryOrRegion",
 			"status.errorCode", "status.failureReason"},
-		Lateness: 10 * time.Minute,
+		Lateness:  10 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -161,7 +182,8 @@ func workspaceLogin() Source {
 		Require: []string{"id.time", "actor.profileId", "events.name"},
 		Keep: []string{"actor.email", "id.applicationName", "events.name",
 			"events.type"},
-		Lateness: 30 * time.Minute,
+		Lateness:  30 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -185,7 +207,8 @@ func oktaSystem() Source {
 		Keep: []string{"eventType", "outcome.result", "outcome.reason",
 			"actor.alternateId", "securityContext.isProxy",
 			"client.geographicalContext.country"},
-		Lateness: 5 * time.Minute,
+		Lateness:  5 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -310,7 +333,8 @@ func duoAuth() Source {
 		Require: []string{"isotimestamp", "user.key", "result"},
 		Keep: []string{"result", "reason", "factor", "user.name as user_name",
 			"application.name as application", "access_device.location.country"},
-		Lateness: 5 * time.Minute,
+		Lateness:  5 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -395,10 +419,10 @@ func githubWebhook() Source {
 		Require: []string{"arrived", "event"},
 		Keep: []string{"event", "action", "account", "repo", "sender_type",
 			"follows", "trigger", "delivery", "sha256", "actor_id", "deploy_key",
-			"via", "app_id", "acted_at", "said_at", "same_act", "hook_repo"},
+			"via", "app_id", "acted_at", "said_at", "same_act", "rerun", "hook_repo"},
 		Lateness: time.Minute,
-		LeavesOut: "clones and fetches, events the webhook is not set to send, or a delivery " +
-			"that did not reach this program, or not with the right signature",
+		LeavesOut: "clones and fetches, events the webhook is not set to send, a delivery that did " +
+			"not reach this program or not with the right signature, or what an app or a key it set up does",
 	}
 }
 
@@ -422,6 +446,8 @@ func kubernetesAudit() Source {
 		Keep: []string{"verb", "objectRef.resource",
 			"objectRef.namespace", "objectRef.name",
 			"responseStatus.code", "annotations"},
+		// The same request is the same thing asked for of the same object.
+		Digests:  []string{"objectRef as request"},
 		Lateness: 2 * time.Minute,
 	}
 }
@@ -466,7 +492,8 @@ func salesforceLogin() Source {
 		Require: []string{"LoginTime", "UserId", "Status"},
 		Keep: []string{"Status", "LoginType", "Application",
 			"ApiType", "Browser", "Platform", "CountryIso"},
-		Lateness: 15 * time.Minute,
+		Lateness:  15 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -508,7 +535,8 @@ func snowflakeLogins() Source {
 		Keep: []string{"IS_SUCCESS", "ERROR_MESSAGE",
 			"FIRST_AUTHENTICATION_FACTOR", "SECOND_AUTHENTICATION_FACTOR",
 			"REPORTED_CLIENT_TYPE"},
-		Lateness: 30 * time.Minute,
+		Lateness:  30 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 

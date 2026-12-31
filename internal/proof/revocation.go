@@ -4,6 +4,8 @@
 package proof
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -133,6 +135,11 @@ type RevocationSource struct {
 	// Grace is how many times it saw the identity act in the grace: not a
 	// use, and enough to say the source would have seen one.
 	Grace int `json:"seen_in_grace,omitempty"`
+	// SignIns is how many of its sign-ins to a console, before it was
+	// revoked, are recorded here and are no sign that it worked here: AWS
+	// records one in the region that served the page. Silence here since is
+	// not evidence, and is not asked for.
+	SignIns int `json:"sign_ins,omitempty"`
 	// Followed marks a source it had opened a session into, which has to
 	// have been listening whether or not it was seen there.
 	Followed bool `json:"followed,omitempty"`
@@ -142,12 +149,12 @@ type RevocationSource struct {
 	Refused int `json:"refused"`
 	// Quiet is how many stretches of the period it delivered nothing in.
 	Quiet int `json:"quiet_stretches"`
-	// Unclear is how many records in the period may be a use and cannot be
-	// told from one: they name the identity and could not be read, or were
-	// not kept to ask, or do not say whether the act was refused, or refused
-	// it something it had not done before, as a credential that still works
-	// is refused, or were made with a credential it had made for somebody
-	// else, or gave out the role it is.
+	// Unclear is how many records since the grace, to the moment the proof
+	// was made, may be a use and cannot be told from one: they name the
+	// identity and could not be read, or were not kept to ask, or do not say
+	// whether the act was refused, or refused it something it had not done
+	// before, as a credential that still works is refused, or were made with
+	// a credential it had made for somebody else, or gave out the role it is.
 	Unclear int `json:"unclear,omitempty"`
 	// Unfollowed is how many sessions it opened, or credentials it made,
 	// before it was revoked that nothing here can recognise in use.
@@ -161,6 +168,27 @@ type RevocationSource struct {
 	// Account marks the subject's own account of itself — an agent's
 	// telemetry — which may refute and never supports.
 	Account bool `json:"own_account,omitempty"`
+}
+
+// UnmarshalJSON reads a source strictly: a count that is missing would be
+// read as none, and none is what a proven verdict rests on.
+func (s *RevocationSource) UnmarshalJSON(b []byte) error {
+	type plain RevocationSource
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode((*plain)(s)); err != nil {
+		return err
+	}
+	var said map[string]json.RawMessage
+	if err := json.Unmarshal(b, &said); err != nil {
+		return err
+	}
+	for _, field := range []string{"source", "seen_before", "uses", "refused", "quiet_stretches"} {
+		if _, ok := said[field]; !ok {
+			return fmt.Errorf("a source of a revocation proof does not say its %s", field)
+		}
+	}
+	return nil
 }
 
 // watched reports whether a source's silence after the grace could count:
@@ -221,7 +249,7 @@ type RevocationEvidence struct {
 	// proven of an identity that acted again.
 	Later string `json:"later_use,omitempty"`
 	// Opened is how far back the sessions and credentials it opened were
-	// looked for.
+	// looked for: ninety days, or as far as the records here go.
 	Opened string `json:"opened_since,omitempty"`
 
 	// old is that this is version 1's evidence, in version 1's words.
@@ -367,6 +395,9 @@ func (ev *RevocationEvidence) period() time.Duration {
 	return until.Sub(revoked.Add(time.Duration(ev.Grace) * time.Second))
 }
 
+// ownLog is the one source that is complete: this program's own log.
+const ownLog = "aertun/audit"
+
 var errNotV1 = fmt.Errorf("a version 1 revocation proof does not say this")
 
 // wellFormed refuses evidence whose shapes or numbers do not hold together,
@@ -441,11 +472,11 @@ func (ev *RevocationEvidence) wellFormed() error {
 		}
 		names[s.Source] = true
 		if s.Before < 0 || s.Uses < 0 || s.Refused < 0 || s.Quiet < 0 || s.Quiet > ev.Stretches ||
-			s.Grace < 0 || s.Unclear < 0 || s.Unfollowed < 0 || !leavesOutShape.MatchString(s.LeavesOut) ||
-			(s.Complete && (s.Account || s.Quiet != 0)) {
+			s.Grace < 0 || s.Unclear < 0 || s.Unfollowed < 0 || s.SignIns < 0 || !leavesOutShape.MatchString(s.LeavesOut) ||
+			(s.Complete && (s.Account || s.Quiet != 0 || ev.Kind != RevokedAgent || !ev.old && s.Source != ownLog)) {
 			return fmt.Errorf("source %s's counts do not hold together", s.Source)
 		}
-		if ev.old && (s.Grace != 0 || s.Followed || s.doubt() || s.LeavesOut != "") {
+		if ev.old && (s.Grace != 0 || s.Followed || s.doubt() || s.LeavesOut != "" || s.SignIns != 0) {
 			return errNotV1
 		}
 		inGrace += s.Grace
@@ -499,10 +530,16 @@ func (ev *RevocationEvidence) what() string {
 func (ev *RevocationEvidence) claim() string {
 	revoked, _ := ev.times()
 	from := revoked.Add(time.Duration(ev.Grace) * time.Second)
+	except := ""
+	for _, s := range ev.Sources {
+		if s.SignIns > 0 {
+			except = ", but where all that was seen is a sign-in to the console"
+		}
+	}
 	return fmt.Sprintf("Between %s and %s, after %s was revoked at %s, no source this program "+
 		"collects saw it act as %s, and every source that had seen it act in the %s before "+
-		"was delivering events throughout.", instant(from), ev.Until, ev.what(), ev.Revoked,
-		strings.Join(ev.Identities, ", "), span(time.Duration(ev.Lookback)*time.Second))
+		"was delivering events throughout%s.", instant(from), ev.Until, ev.what(), ev.Revoked,
+		strings.Join(ev.Identities, ", "), span(time.Duration(ev.Lookback)*time.Second), except)
 }
 
 // span says a duration in the largest whole unit it is.
@@ -574,6 +611,9 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 		switch {
 		case s.Account:
 			parts = append(parts, fmt.Sprintf("%s is its own account, which can refute and not support", s.Source))
+		case !s.watched() && s.SignIns > 0:
+			parts = append(parts, fmt.Sprintf("%s recorded %d sign-in(s) to the console, which AWS records where "+
+				"the page was served from, and nothing else it did, so its silence is not counted", s.Source, s.SignIns))
 		case !s.watched():
 			parts = append(parts, fmt.Sprintf("%s had not seen it act before", s.Source))
 		case s.Before == 0 && s.Grace == 0:
@@ -619,9 +659,9 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 				"shows nothing"
 		}
 		if unclear > 0 {
-			watch.Detail += fmt.Sprintf("; %d record(s) naming it leave open whether it was "+
-				"stopped: they could not be read, do not say whether it was refused, refused it "+
-				"something it had not done before, were made with a credential it had made for "+
+			watch.Detail += fmt.Sprintf("; %d record(s) since leave open whether it was "+
+				"stopped: they could not be read or kept, do not say whether it was refused, refused "+
+				"it something it had not done before, were made with a credential it had made for "+
 				"somebody else, gave out the role it is, or say it happened before", unclear)
 		}
 		if unfollowed > 0 {
@@ -636,6 +676,13 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 // verdict, or do not account for every word the statement says.
 func (ev *RevocationEvidence) validate(s *Statement) error {
 	ev.old = s.PredicateType == PredicateRevocationV1
+	version := RevocationVerifierVersion
+	if ev.old {
+		version = "1"
+	}
+	if s.Predicate.Verifier.Version != version {
+		return fmt.Errorf("a proof of this version is made by version %s of its verifier", version)
+	}
 	if err := ev.wellFormed(); err != nil {
 		return err
 	}
