@@ -166,7 +166,7 @@ func deployKey(action string) func(map[string]any) {
 	return func(p map[string]any) { p["action"], p["key"] = action, map[string]any{"id": 100} }
 }
 
-func call(name, service string) func(map[string]any) {
+func awsCall(name, service string) func(map[string]any) {
 	return func(r map[string]any) { r["eventName"], r["eventSource"] = name, service+".amazonaws.com" }
 }
 
@@ -551,26 +551,26 @@ var stops = []struct {
 	{"a sign-in recorded where nobody works", []string{benchUser}, yes, func(b *stopBench) {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
-		b.aws(b.revoked.Add(-26*time.Hour), userARN, "", call("ConsoleLogin", "signin"), in("eu-north-1"),
+		b.aws(b.revoked.Add(-26*time.Hour), userARN, "", awsCall("ConsoleLogin", "signin"), in("eu-north-1"),
 			answered(map[string]any{"ConsoleLogin": "Success"}))
 	}},
 	{"refused something new after the period", []string{benchUser}, yes, func(b *stopBench) {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
-		b.aws(b.revoked.Add(3*time.Hour), userARN, "AKIAONE", failed("AccessDenied"), call("ListUsers", "iam"))
+		b.aws(b.revoked.Add(3*time.Hour), userARN, "AKIAONE", failed("AccessDenied"), awsCall("ListUsers", "iam"))
 		b.args = []string{"--until", b.revoked.Add(2 * time.Hour).Format(time.RFC3339)}
 	}},
 	{"a login it made for a new joiner, who chose their own password", []string{benchUser}, yes, func(b *stopBench) {
 		b.busy(b.now)
 		joiner := map[string]any{"userName": "newjoiner"}
 		b.aws(b.revoked.Add(-10*24*time.Hour), userARN, "AKIAONE", opens("CreateLoginProfile", nil), asked(joiner))
-		b.aws(b.revoked.Add(-9*24*time.Hour), "arn:aws:iam::"+benchAccount+":user/newjoiner", "", call("ChangePassword", "iam"))
+		b.aws(b.revoked.Add(-9*24*time.Hour), "arn:aws:iam::"+benchAccount+":user/newjoiner", "", awsCall("ChangePassword", "iam"))
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
 	}},
 	{"a refusal SNS spells its own way", []string{benchUser}, yes, func(b *stopBench) {
 		b.busy(b.now)
-		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("ListTopics", "sns"))
-		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", call("ListTopics", "sns"), failed("AuthorizationError"))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", awsCall("ListTopics", "sns"))
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", awsCall("ListTopics", "sns"), failed("AuthorizationError"))
 	}},
 	{"a run started again before the stop, finishing after", []string{"github:triage-bot"}, yes, func(b *stopBench) {
 		b.busyGitHub(b.now)
@@ -661,15 +661,15 @@ var stops = []struct {
 	}},
 	{"refused by another service what this one allowed", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
-		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("DescribeClusters", "eks"))
-		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", call("DescribeClusters", "redshift"), failed("AccessDenied"))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", awsCall("DescribeClusters", "eks"))
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", awsCall("DescribeClusters", "redshift"), failed("AccessDenied"))
 	}},
 	{"refused a bucket it never had, allowed another", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
 		mine, payroll := asked(map[string]any{"bucketName": "mine"}), asked(map[string]any{"bucketName": "payroll"})
-		b.aws(b.revoked.Add(-2*time.Hour), userARN, "AKIAONE", call("GetObject", "s3"), mine)
-		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("GetObject", "s3"), payroll, failed("AccessDenied"))
-		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", call("GetObject", "s3"), payroll, failed("AccessDenied"))
+		b.aws(b.revoked.Add(-2*time.Hour), userARN, "AKIAONE", awsCall("GetObject", "s3"), mine)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", awsCall("GetObject", "s3"), payroll, failed("AccessDenied"))
+		b.aws(b.revoked.Add(time.Hour), userARN, "AKIAONE", awsCall("GetObject", "s3"), payroll, failed("AccessDenied"))
 	}},
 	{"refused before the stop what it was once allowed", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
@@ -696,11 +696,11 @@ var stops = []struct {
 	}},
 	{"another user's password reset", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
-		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("UpdateLoginProfile", "iam"), asked(map[string]any{"userName": "backup"}))
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", awsCall("UpdateLoginProfile", "iam"), asked(map[string]any{"userName": "backup"}))
 	}},
 	{"a service's own credential made for another user", []string{benchUser}, unsure, func(b *stopBench) {
 		b.busy(b.now)
-		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", call("CreateServiceSpecificCredential", "iam"),
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE", awsCall("CreateServiceSpecificCredential", "iam"),
 			asked(map[string]any{"userName": "backup", "serviceName": "bedrock.amazonaws.com"}))
 	}},
 	{"its repository's own webhook silent, another's busy", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
