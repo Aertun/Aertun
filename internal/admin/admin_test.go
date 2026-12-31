@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package admin
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -369,6 +370,24 @@ func TestOversizedRequestsAreRefused(t *testing.T) {
 
 	if w.Code == http.StatusSeeOther || w.Code == http.StatusOK {
 		t.Errorf("a body past the limit was accepted: %d", w.Code)
+	}
+}
+
+// A feed has its own limit, larger than a form's: GitHub's deliveries go to
+// twenty-five megabytes, and one cut off here would be lost before the feed
+// could say so.
+func TestAFeedsDeliveryIsNotHeldToAFormsLimit(t *testing.T) {
+	srv, _ := setup(t)
+	var got int64
+	var err error
+	srv.Inbound = http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got, err = io.Copy(io.Discard, r.Body)
+	})
+	const size = 3 * MaxRequestBody
+	req := httptest.NewRequest(http.MethodPost, "/feeds/github", strings.NewReader(strings.Repeat("a", size)))
+	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	if err != nil || got != size {
+		t.Errorf("the feed was given %d bytes of %d: %v", got, size, err)
 	}
 }
 

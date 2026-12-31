@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package revoke watches what happens after something was revoked: whether
 // anything still acted as it, and whether the sources that would have seen
@@ -11,7 +11,8 @@
 // value (internal/telemetry's ID, the pair the connectors write), and feeds
 // every event it reads, in any order. An event is the identity acting when
 // its actor is one of them, exactly; nothing looser, because a guess puts
-// one principal's actions on another's record.
+// one principal's actions on another's record. The one exception is an AWS
+// role, which every session of it is (Principal).
 //
 //   - Before the revocation, within the lookback, an act counts toward the
 //     source having seen the identity: that source is one whose silence
@@ -58,26 +59,41 @@ func (w Window) stretch(at time.Time) int {
 }
 
 type source struct {
-	before, uses, refused int
-	heard                 []bool
-	complete, account     bool
+	before, grace, uses, refused int
+	unclear, unfollowed, signIns int
+	followed                     bool
+	behind                       bool
+	leavesOut                    string
+	heard                        []bool
+	complete, account            bool
 }
 
 // Watch accumulates what one revocation's sources showed.
 type Watch struct {
-	w       Window
-	ids     map[string]bool
+	w Window
+	// ids are the identities as they were declared, by who each one is.
+	ids     map[string]string
 	sources map[string]*source
 	uses    []proof.RevocationUse
+	inGrace time.Time
 }
 
 // New starts a watch for the identities, each issuer:value.
 func New(w Window, identities []string) *Watch {
-	ids := map[string]bool{}
+	ids := map[string]string{}
 	for _, id := range identities {
-		ids[id] = true
+		ids[key(id)] = id
 	}
 	return &Watch{w: w, ids: ids, sources: map[string]*source{}}
+}
+
+// Watched is the declared identity an actor is, and whether it is one.
+func (wa *Watch) Watched(actor string) (string, bool) {
+	if id, ok := wa.ids[fold(actor)]; ok {
+		return id, true
+	}
+	id, ok := wa.ids[fold(Principal(actor))]
+	return id, ok
 }
 
 func (wa *Watch) source(name string) *source {
@@ -97,13 +113,45 @@ func (wa *Watch) Complete(name string) { wa.source(name).complete = true }
 // may refute a revocation and never supports one.
 func (wa *Watch) Account(name string) { wa.source(name).account = true }
 
+// Unclear marks n records in the period that may be the subject acting and
+// cannot be told from it.
+func (wa *Watch) Unclear(name string, n int) { wa.source(name).unclear += n }
+
+// Behind marks a source that has not been read to the end of the period:
+// what it saw last may not be here yet, so it was not listening to the end.
+func (wa *Watch) Behind(name string) { wa.source(name).behind = true }
+
+// LeavesOut says what a source does not record of what an identity can do.
+func (wa *Watch) LeavesOut(name, what string) { wa.source(name).leavesOut = what }
+
+// Unfollowed marks n sessions or credentials the subject opened before it
+// was revoked that nothing read here can be recognised by.
+func (wa *Watch) Unfollowed(name string, n int) { wa.source(name).unfollowed += n }
+
+// Followed marks a source a session of the subject's leads to: its silence
+// has to be shown even when it never saw the subject.
+func (wa *Watch) Followed(name string) { wa.source(name).followed = true }
+
+// SignIn is a sign-in to a console from before the revocation, recorded
+// where the page was served from and not where the subject worked.
+func (wa *Watch) SignIn(name string) { wa.source(name).signIns++ }
+
+// InGrace is the last act in the grace, zero when there was none.
+func (wa *Watch) InGrace() time.Time { return wa.inGrace }
+
 // Event is one event read: its source, its actor as issuer:value (empty when
 // it names none), when it happened, and whether the source says it was
 // refused or failed.
 func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
+	wa.EventBy(name, actor, "", at, refused)
+}
+
+// EventBy is Event for an act done with what the identity had opened: by is
+// who the record names.
+func (wa *Watch) EventBy(name, actor, by string, at time.Time, refused bool) {
 	from := wa.w.From()
 	after := !at.Before(from) && at.Before(wa.w.Until)
-	acted := actor != "" && wa.ids[actor]
+	id, acted := wa.Watched(actor)
 	if !after && !acted {
 		return
 	}
@@ -117,9 +165,14 @@ func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
 		s.refused++
 	case after:
 		s.uses++
-		wa.uses = append(wa.uses, proof.RevocationUse{Source: name, Identity: actor, At: at})
+		wa.uses = append(wa.uses, proof.RevocationUse{Source: name, Identity: id, By: by, At: at})
 	case at.Before(wa.w.Revoked) && !at.Before(wa.w.Revoked.Add(-wa.w.Lookback)):
 		s.before++
+	case !at.Before(wa.w.Revoked) && at.Before(from) && !refused:
+		s.grace++
+		if at.After(wa.inGrace) {
+			wa.inGrace = at
+		}
 	}
 }
 
@@ -131,7 +184,7 @@ func (wa *Watch) Event(name, actor string, at time.Time, refused bool) {
 func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 	var out []proof.RevocationSource
 	for name, s := range wa.sources {
-		if s.before+s.uses+s.refused == 0 && !s.complete {
+		if s.before+s.grace+s.uses+s.refused+s.unclear+s.unfollowed+s.signIns == 0 && !s.complete && !s.followed {
 			continue
 		}
 		quiet := 0
@@ -141,9 +194,13 @@ func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 					quiet++
 				}
 			}
+			if s.behind {
+				quiet = max(quiet, 1)
+			}
 		}
-		out = append(out, proof.RevocationSource{Source: name, Before: s.before, Uses: s.uses,
-			Refused: s.refused, Quiet: quiet, Complete: s.complete, Account: s.account})
+		out = append(out, proof.RevocationSource{Source: name, Before: s.before, Grace: s.grace, Followed: s.followed, Uses: s.uses,
+			Refused: s.refused, Quiet: quiet, Unclear: s.unclear, Unfollowed: s.unfollowed, SignIns: s.signIns,
+			Complete: s.complete, Account: s.account, LeavesOut: s.leavesOut})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })
 	uses := append([]proof.RevocationUse{}, wa.uses...)

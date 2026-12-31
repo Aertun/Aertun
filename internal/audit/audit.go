@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package audit is the security log, built against NIST SP 800-53's AU family
 // rather than against a general sense of what logging should look like.
@@ -516,6 +516,9 @@ func (l *Log) Append(r Record) (*Event, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
 	}
+	// No address goes into the log with the credentials it can hold, whoever
+	// wrote the record (WithoutCredentials).
+	r.Resource, r.Detail = WithoutCredentials(r.Resource), detailWithoutCredentials(r.Detail)
 	p := &pending{r: r}
 	l.qmu.Lock()
 	l.queue = append(l.queue, p)

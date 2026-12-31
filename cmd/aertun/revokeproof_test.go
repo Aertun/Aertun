@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -13,6 +13,8 @@ import (
 	"github.com/aertun/aertun/internal/mcp"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/proofstore"
+	"github.com/aertun/aertun/internal/revoke"
+	"github.com/aertun/aertun/internal/source"
 	"github.com/aertun/aertun/internal/telemetry"
 )
 
@@ -50,11 +52,12 @@ func TestAnIdentityThatStoppedIsProvenRevoked(t *testing.T) {
 	root := reconcileSite(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	revoked := now.Add(-3 * time.Hour)
+	// Somebody still has the credential, and the provider refuses it.
+	turned := oktaAct(revoked.Add(time.Hour), "00u1", telemetry.DispositionFailed)
+	turned.Class, turned.Raw = telemetry.ClassAPIActivity, map[string]string{"code": "401"}
 	evs := append(heard(revoked, now, 20*time.Minute),
 		oktaAct(revoked.Add(-26*time.Hour), "00u1", telemetry.DispositionAllowed),
-		oktaAct(revoked.Add(-time.Hour), "00u1", telemetry.DispositionAllowed),
-		// Somebody still has the credential, and the provider refuses it.
-		oktaAct(revoked.Add(time.Hour), "00u1", telemetry.DispositionBlocked))
+		oktaAct(revoked.Add(-time.Hour), "00u1", telemetry.DispositionAllowed), turned)
 	appendAgentEvents(t, root, evs...)
 	st, err := revocationProof(t, root, "--identity", "okta:00u1", "--at", revoked.Format(time.RFC3339))
 	ev := st.Predicate.Revocation
@@ -193,5 +196,143 @@ func TestAUseASourceCannotNameStopsTheProof(t *testing.T) {
 		"--at", revoked.Format(time.RFC3339)})
 	if err == nil || !strings.Contains(err.Error(), "cannot name it") {
 		t.Errorf("%v", err)
+	}
+}
+
+// awsAct is CloudTrail's record of a principal acting, through the mapping a
+// deployment uses.
+func awsAct(t *testing.T, at time.Time, arn string) telemetry.Event {
+	t.Helper()
+	return awsActIn(t, at, arn, "us-east-1")
+}
+
+// awsActIn is one in a region other than the usual.
+func awsActIn(t *testing.T, at time.Time, arn, region string) telemetry.Event {
+	t.Helper()
+	s, ok := source.Find("aws", "cloudtrail")
+	if !ok {
+		t.Fatal("there is no CloudTrail mapping")
+	}
+	e, missed := s.Map(map[string]any{"eventTime": at.Format(time.RFC3339), "eventName": "ListRoles",
+		"eventSource": "iam.amazonaws.com", "awsRegion": region,
+		"recipientAccountId": "111122223333", "userIdentity": map[string]any{"arn": arn}})
+	if len(missed) > 0 {
+		t.Fatal(missed)
+	}
+	e.Received = at
+	return e
+}
+
+// A stopped AWS role that comes back does so under another session name.
+// It is the same role, and the stop did not hold.
+func TestARoleBackUnderAnotherSessionRefutesTheStop(t *testing.T) {
+	root := reconcileSite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	revoked := now.Add(-3 * time.Hour)
+	const (
+		role    = "aws:arn:aws:iam::111122223333:role/agents/triage"
+		session = "arn:aws:sts::111122223333:assumed-role/triage/"
+	)
+	var evs []telemetry.Event
+	for at := revoked; at.Before(now); at = at.Add(20 * time.Minute) {
+		evs = append(evs, awsAct(t, at, "arn:aws:iam::111122223333:user/somebody-else"))
+	}
+	evs = append(evs, awsAct(t, revoked.Add(-time.Hour), session+"run-1"))
+	appendAgentEvents(t, root, evs...)
+	st, err := revocationProof(t, root, "--identity", role, "--at", revoked.Format(time.RFC3339))
+	if err != nil || st.Predicate.Verdict != proof.Proven || st.Predicate.Revocation.Sources[0].Before != 1 {
+		t.Fatalf("a role that stopped: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
+	}
+
+	appendAgentEvents(t, root, awsAct(t, revoked.Add(2*time.Hour), session+"run-2"))
+	st, err = revocationProof(t, root, "--identity", role, "--at", revoked.Format(time.RFC3339))
+	if err == nil || st.Predicate.Verdict != proof.Refuted || st.Predicate.Revocation.Uses != 1 {
+		t.Fatalf("a role that came back: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
+	}
+
+	// One session is not something to prove stopped, and the refusal says
+	// what is.
+	key, _ := signingFiles(t)
+	err = cmdProof(root, []string{"revocation", "--key", key, "--identity", "aws:" + session + "run-1",
+		"--at", revoked.Format(time.RFC3339)})
+	if err == nil || !strings.Contains(err.Error(), "--identity aws:arn:aws:iam::111122223333:role/triage") {
+		t.Errorf("a session was watched alone: %v", err)
+	}
+}
+
+// A proof never covers the minutes whose records are still on their way.
+func TestAProofEndsBeforeWhatHasNotArrived(t *testing.T) {
+	root := reconcileSite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	revoked := now.Add(-3 * time.Hour)
+	const user = "arn:aws:iam::111122223333:user/triage"
+	evs := []telemetry.Event{awsAct(t, revoked.Add(-time.Hour), user)}
+	for at := revoked; at.Before(now); at = at.Add(20 * time.Minute) {
+		evs = append(evs, awsAct(t, at, "arn:aws:iam::111122223333:user/somebody-else"))
+	}
+	appendAgentEvents(t, root, evs...)
+	args := []string{"--identity", "aws:" + user, "--at", revoked.Format(time.RFC3339)}
+	st, err := revocationProof(t, root, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until, err := time.Parse(time.RFC3339Nano, st.Predicate.Revocation.Until)
+	if err != nil || time.Since(until) < 15*time.Minute {
+		t.Errorf("the period ends at %v, inside the quarter of an hour CloudTrail may take (%v)", until, err)
+	}
+	key, _ := signingFiles(t)
+	err = cmdProof(root, append([]string{"revocation", "--key", key, "--until",
+		now.Add(-time.Minute).Format(time.RFC3339)}, args...))
+	if err == nil || !strings.Contains(err.Error(), "may not be here yet") {
+		t.Errorf("a period ending a minute ago was taken: %v", err)
+	}
+}
+
+// A region that went silent is not vouched for by one that was busy: AWS
+// keeps each region's record apart, and one of them can stop arriving alone.
+func TestABusyRegionDoesNotSpeakForASilentOne(t *testing.T) {
+	root := reconcileSite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	revoked := now.Add(-3 * time.Hour)
+	in := func(at time.Time, who, region string) telemetry.Event {
+		return awsActIn(t, at, "arn:aws:iam::111122223333:user/"+who, region)
+	}
+	evs := []telemetry.Event{in(revoked.Add(-time.Hour), "triage", "eu-west-1")}
+	for at := revoked; at.Before(now); at = at.Add(20 * time.Minute) {
+		evs = append(evs, in(at, "somebody-else", "us-east-1"))
+	}
+	appendAgentEvents(t, root, evs...)
+	args := []string{"--identity", "aws:arn:aws:iam::111122223333:user/triage",
+		"--at", revoked.Format(time.RFC3339)}
+	st, err := revocationProof(t, root, args...)
+	if err == nil || st.Predicate.Verdict != proof.Inconclusive {
+		t.Fatalf("eu-west-1 was silent: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
+	}
+	if got := st.Predicate.Revocation.Sources[0].Source; got != "aws/cloudtrail/111122223333/eu-west-1" {
+		t.Errorf("the silent source is named %q", got)
+	}
+
+	for at := revoked; at.Before(now); at = at.Add(20 * time.Minute) {
+		appendAgentEvents(t, root, in(at, "somebody-else", "eu-west-1"))
+	}
+	if st, err = revocationProof(t, root, args...); err != nil || st.Predicate.Verdict != proof.Proven {
+		t.Errorf("eu-west-1 was listening: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
+	}
+}
+
+// Somebody stopped under one permission set and at work under another is
+// said to be, though the one asked about is gone.
+func TestTheSamePersonUnderAnotherRoleIsNoted(t *testing.T) {
+	const at = "aws:arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_"
+	g := &revokeEvidence{win: revoke.Window{Revoked: time.Now().Add(-time.Hour)}, watched: []string{at + "Dev_1a2b/dana@acme.example"}}
+	for _, who := range []string{"Dev_1a2b/dana@acme.example", "Dev_1a2b/sam@acme.example", "Admin_3c4d/sam@acme.example"} {
+		g.samePerson(telemetry.Event{Time: time.Now()}, at+who)
+	}
+	if len(g.notes) != 0 {
+		t.Errorf("noted %q", g.notes)
+	}
+	g.samePerson(telemetry.Event{Time: time.Now()}, at+"Admin_3c4d/Dana@acme.example")
+	if len(g.notes) != 1 || !strings.Contains(g.notes[0], "Admin_3c4d") {
+		t.Errorf("noted %q", g.notes)
 	}
 }

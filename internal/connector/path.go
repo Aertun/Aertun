@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package connector
 
@@ -65,6 +65,9 @@ func AtList(doc any, path string) []string {
 	}
 	return out
 }
+
+// Value is whatever is at a path, of any kind.
+func Value(doc any, path string) (any, bool) { return lookup(doc, path) }
 
 // Has reports whether a path exists, which is different from being empty.
 func Has(doc any, path string) bool {

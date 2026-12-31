@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/auth"
 	"github.com/aertun/aertun/internal/connector"
+	"github.com/aertun/aertun/internal/deadletter"
 	"github.com/aertun/aertun/internal/source"
 	"github.com/aertun/aertun/internal/spool"
 	"github.com/aertun/aertun/internal/telemetry"
@@ -61,6 +64,9 @@ type collectStatus struct {
 	Field string `json:"field,omitempty"`
 	// Gap says the read may not have seen everything, and why.
 	Gap string `json:"gap,omitempty"`
+	// cut is that it stopped at a limit, which the next whole read makes
+	// good: the checkpoint stays where it was.
+	cut bool
 	// Error is why the read failed, when it did.
 	Error string `json:"error,omitempty"`
 	// Seen is the digests of the most recent records, so one returned
@@ -68,10 +74,19 @@ type collectStatus struct {
 	Seen []string `json:"seen,omitempty"`
 	// learned says the read taught the alias table something.
 	learned bool
+	// refused are the records the mapping turned away, kept as dead
+	// letters once what did map is stored.
+	refused []deadletter.Refused
+}
+
+func deadLetters(root string) deadletter.Store {
+	return deadletter.Store{Dir: filepath.Join(root, "deadletter")}
 }
 
 // maxSeen is how many recent record digests are remembered per source.
-const maxSeen = 5000
+// A read starts a source's lateness before the last, so what arrived in that
+// time is asked for twice and known by these.
+const maxSeen = 20_000
 
 func collectDir(root string) string { return filepath.Join(root, "collect") }
 
@@ -347,7 +362,7 @@ func digestOf(doc any) string {
 // some or all of them on disk and readable: those are stored, and asking
 // again must not store them twice; the ones it never wrote must be stored
 // when it is asked again.
-func storeRecords(sp *spool.Spool, s source.Source, docs []any,
+func storeRecords(root string, sp *spool.Spool, s source.Source, docs []any,
 	st *collectStatus, aliases map[string]alias, now time.Time) (bool, error) {
 
 	events, digests := mapRecords(s, docs, st, aliases, now)
@@ -357,6 +372,17 @@ func storeRecords(sp *spool.Spool, s source.Source, docs []any,
 	st.Stored += written
 	if written < len(events) {
 		return false, err
+	}
+	// Kept once the batch is stored, so a read asked again does not keep
+	// its refusals twice.
+	if derr := cmp.Or(deadLetters(root).Begin(now),
+		deadLetters(root).Add(s.Issuer+"/"+s.Stream, st.refused, now)); derr == nil {
+		// One that was kept is not to be kept again by a read that overlaps.
+		for _, r := range st.refused {
+			st.Seen = remembered(st.Seen, []string{digestOf(r.Record)})
+		}
+	} else if err == nil {
+		err = derr
 	}
 	return true, err
 }
@@ -408,9 +434,12 @@ func mapRecords(s source.Source, docs []any, st *collectStatus,
 		e, missed := s.Map(doc)
 		if len(missed) > 0 {
 			st.Missed++
+			var paths []string
 			for _, m := range missed {
 				missing[m.Path]++
+				paths = append(paths, m.Path)
 			}
+			st.refused = append(st.refused, deadletter.Refused{Record: doc, Missing: paths})
 			continue
 		}
 		e.Received = now
@@ -420,6 +449,7 @@ func mapRecords(s source.Source, docs []any, st *collectStatus,
 		if err := e.Validate(); err != nil {
 			st.Missed++
 			missing["(not a usable event)"]++
+			st.refused = append(st.refused, deadletter.Refused{Record: doc, Missing: []string{"(not a usable event)"}})
 			continue
 		}
 		out = append(out, e)
@@ -481,6 +511,28 @@ func collectables(root string) ([]collectable, []string, error) {
 	return out, unmapped, nil
 }
 
+// firstMark is where to begin reading a source that has no checkpoint yet, in
+// the way the tool writes one, or whose checkpoint is a date where the tool
+// counts seconds: versions before 0.2.2 began so, and a date sorts after
+// every number, so it never moved.
+func firstMark(layout, was string, now time.Time) (mark string, ok bool) {
+	start := now.Add(-firstRead)
+	if was != "" {
+		had, err := time.Parse(time.RFC3339, was)
+		if err != nil || layout == "" {
+			return "", false
+		}
+		start = had
+	}
+	switch layout {
+	case "epoch-ms":
+		return fmt.Sprint(start.UnixMilli()), true
+	case "epoch-s":
+		return fmt.Sprint(start.Unix()), true
+	}
+	return start.UTC().Format(time.RFC3339), true
+}
+
 // collectOne reads one source and stores what is new.
 func collectOne(root string, c collectable, sp *spool.Spool,
 	prev collectStatus, aliases map[string]alias, caller *Caller,
@@ -496,12 +548,7 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 			return st
 		}
 		key := c.M.Name + "/" + c.E.Name
-		if states[key].Watermark == "" {
-			start := now.Add(-firstRead).UTC()
-			mark := start.Format(time.RFC3339)
-			if c.E.WatermarkLayout == "epoch-ms" {
-				mark = fmt.Sprint(start.UnixMilli())
-			}
+		if mark, ok := firstMark(c.E.WatermarkLayout, states[key].Watermark, now); ok {
 			states[key] = connector.State{Watermark: mark, At: now}
 			if err := saveStates(root, states); err != nil {
 				st.Error = err.Error()
@@ -522,7 +569,7 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 	for _, rec := range out.Records {
 		docs = append(docs, unflatten(rec))
 	}
-	complete, err := storeRecords(sp, c.S, docs, &st, aliases, now)
+	complete, err := storeRecords(root, sp, c.S, docs, &st, aliases, now)
 	if !complete {
 		// The checkpoint stays where it was, so the next read asks again
 		// for what this one could not store; what was stored is known by
@@ -530,7 +577,7 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 		st.Error = err.Error()
 		return st
 	}
-	if cerr := commitMarks(root, out.marks); err == nil {
+	if cerr := commitMarks(root, overlapping(root, c, out.marks)); err == nil {
 		err = cerr
 	}
 	if err != nil {
@@ -541,7 +588,7 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 	}
 	for _, run := range out.Runs {
 		if t, _ := run["truncated"].(string); t != "" {
-			st.Gap = "the read stopped at a limit: " + t
+			st.Gap, st.cut = "the read stopped at a limit: "+t, true
 		}
 	}
 	// A source with no way to ask "since when" returns its newest page. If
@@ -551,6 +598,54 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 			"more than one page since the last read"
 	}
 	return st
+}
+
+// overlapping moves the checkpoints a read leaves back by how late the source
+// delivers, and never behind where they were: a record that reaches the
+// source's log after a newer one would otherwise be behind the checkpoint
+// when it does, and never be asked for.
+func overlapping(root string, c collectable, marks map[string]connector.State) map[string]connector.State {
+	states, err := loadStates(root)
+	if err != nil {
+		return marks
+	}
+	for k, m := range marks {
+		at, write := markTime(m.Watermark)
+		if write == nil {
+			continue
+		}
+		was, _ := markTime(states[k].Watermark)
+		if back := at.Add(-c.S.Lateness); back.After(was) {
+			m.Watermark = write(back)
+		} else if at.After(was) {
+			m.Watermark = write(was)
+		}
+		marks[k] = m
+	}
+	return marks
+}
+
+// markTime is the time a checkpoint is at and how one like it is written: a
+// clock's time, or a count of seconds or milliseconds. Nil for any other.
+func markTime(mark string) (time.Time, func(time.Time) string) {
+	if n, err := strconv.ParseInt(mark, 10, 64); err == nil {
+		switch len(mark) {
+		case 10:
+			return time.Unix(n, 0), func(t time.Time) string { return strconv.FormatInt(t.Unix(), 10) }
+		case 13:
+			return time.UnixMilli(n), func(t time.Time) string { return strconv.FormatInt(t.UnixMilli(), 10) }
+		}
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339, mark)
+	if err != nil {
+		return time.Time{}, nil
+	}
+	layout := "2006-01-02T15:04:05Z"
+	if strings.Contains(mark, ".") {
+		layout = "2006-01-02T15:04:05.000Z"
+	}
+	return at, func(t time.Time) string { return t.UTC().Format(layout) }
 }
 
 // collectAll reads every source, or the ones named.
@@ -613,13 +708,19 @@ func collectAll(root string, names []string, caller *Caller,
 		if st.Error != "" {
 			outcome = audit.Failure
 		}
+		detail := map[string]string{"records": fmt.Sprint(st.Records),
+			"stored": fmt.Sprint(st.Stored), "missed": fmt.Sprint(st.Missed),
+			"known": fmt.Sprint(st.Known)}
+		switch {
+		case st.cut:
+			detail["cut"] = st.Gap
+		case st.Gap != "":
+			detail["gap"] = st.Gap
+		}
 		record(root, audit.Record{Action: "collect.run",
 			Resource: "/collect/" + c.name(), Outcome: outcome,
 			Principal: caller.Name, Kind: caller.Kind, Model: caller.Model,
-			Verified: caller.Kind != audit.KindUnknown,
-			Detail: map[string]string{"records": fmt.Sprint(st.Records),
-				"stored": fmt.Sprint(st.Stored), "missed": fmt.Sprint(st.Missed),
-				"known": fmt.Sprint(st.Known)}})
+			Verified: caller.Kind != audit.KindUnknown, Detail: detail})
 	}
 	if learned {
 		if err := saveAliases(root, aliases); err != nil {
@@ -739,7 +840,7 @@ func collectFile(root string, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, serr := storeRecords(sp, s, docs, &st, aliases, now)
+	_, serr := storeRecords(root, sp, s, docs, &st, aliases, now)
 	if serr != nil {
 		// What was written is remembered, so the same file again does not
 		// store it twice.

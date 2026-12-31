@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // The dictionary columns: a scan that learns the hot fields without decoding
 // a line.
@@ -645,10 +645,7 @@ func (s *Spool) Scan(from, to time.Time, fn func(*Row) error) error {
 		}
 	}
 	for _, seg := range s.Segments() {
-		if !to.IsZero() && !seg.First.Before(to) {
-			continue
-		}
-		if !from.IsZero() && seg.Last.Before(from) {
+		if !seg.arrivedIn(from, to) {
 			continue
 		}
 		if err := s.scanSegment(seg, from, to, fn); err != nil {
@@ -776,7 +773,7 @@ func scanDecoded(f *os.File, seg Segment, from, to time.Time,
 	row.name = seg.Name
 	row.buf = &lineBuf{f: f}
 	row.off = -1
-	return scanEvents(f, seg.Name, 1, func(e telemetry.Event) error {
+	return scanEvents(f, seg, 1, func(e telemetry.Event) error {
 		i := n
 		n++
 		if !withinArrival(e, from, to) {

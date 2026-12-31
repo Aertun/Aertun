@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -19,8 +18,6 @@ import (
 	"github.com/aertun/aertun/internal/pack"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/revoke"
-	"github.com/aertun/aertun/internal/spool"
-	"github.com/aertun/aertun/internal/telemetry"
 )
 
 // `aertun proof revocation`: after something was revoked, did the access
@@ -37,11 +34,6 @@ import (
 // read from the event store under exactly the issuer and value the
 // connectors write.
 
-// revocationLate is how long after the period an event may arrive and
-// still be read: sources deliver late, and a use that happened in the
-// period and arrived an hour after it is still a use.
-const revocationLate = 24 * time.Hour
-
 func proofRevocation(root string, args []string) error {
 	fs := flag.NewFlagSet("proof revocation", flag.ContinueOnError)
 	agentName := fs.String("agent", "", "a registered agent disabled with the kill switch")
@@ -51,7 +43,8 @@ func proofRevocation(root string, args []string) error {
 		func(s string) error { identities = append(identities, s); return nil })
 	atAt := fs.String("at", "", "when it was revoked, as an RFC 3339 time (default for an "+
 		"agent: when the kill switch disabled it)")
-	untilAt := fs.String("until", "", "the end of the period, not included (default: now)")
+	untilAt := fs.String("until", "", "the end of the period, not included (default: now, less "+
+		"how late the identities' own systems deliver)")
 	grace := fs.Duration("grace", 5*time.Minute, "how long after the revocation is not counted, "+
 		"for revocations to reach every system: at most 24h")
 	lookback := fs.Duration("lookback", 7*24*time.Hour, "how far before the revocation to look "+
@@ -79,6 +72,11 @@ func proofRevocation(root string, args []string) error {
 			return fmt.Errorf("this program's own agents are named with --agent, whose log " +
 				"is read directly; --identity is for other systems")
 		}
+		if revoke.Session(id) {
+			return fmt.Errorf("%s is one session of a role, and the role's next session has "+
+				"another name: watch the role, which every session of it counts as "+
+				"(--identity %s)", id, revoke.Principal(id))
+		}
 	}
 	if *grace < 0 || *grace > proof.MaxRevocationGrace ||
 		*lookback < time.Hour || *lookback > proof.MaxRevocationLookback ||
@@ -87,7 +85,13 @@ func proofRevocation(root string, args []string) error {
 			"--stretch between 1m and 24h")
 	}
 	now := time.Now().UTC()
-	until := now
+	// Up to now is only up to what has arrived: an act of a moment ago is
+	// still on its way from a source that delivers late.
+	late, err := lateness(root, identities)
+	if err != nil {
+		return err
+	}
+	until := now.Add(-late)
 	if *untilAt != "" {
 		t, err := parseDay(*untilAt)
 		if err != nil {
@@ -97,6 +101,11 @@ func proofRevocation(root string, args []string) error {
 	}
 	if until.After(now) {
 		return fmt.Errorf("--until is not in the future")
+	}
+	if until.After(now.Add(-late)) {
+		return fmt.Errorf("records of these identities arrive up to %s after the act, so what was "+
+			"done just before --until may not be here yet: end the period at %s or earlier, "+
+			"or leave --until out", late, now.Add(-late).Format(time.RFC3339))
 	}
 
 	caller := resolveCaller(root, flagToken)
@@ -139,7 +148,11 @@ func proofRevocation(root string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if back, ok := agentEnabledAfter(events, name, revokedAt); ok && back.Before(until) {
+		last := until
+		if *untilAt == "" {
+			last = now
+		}
+		if back, ok := agentEnabledAfter(events, name, revokedAt); ok && back.Before(last) {
 			return fmt.Errorf("%s was enabled again at %s, and what it did after that is not a "+
 				"use of a revoked agent: end the period before then (--until)", name,
 				back.Format(time.RFC3339))
@@ -166,16 +179,44 @@ func proofRevocation(root string, args []string) error {
 		watched = identities
 		in.Name, in.Revoked = identities[0], at
 	}
-	if len(dedupe(watched)) != len(watched) || len(watched) > proof.MaxRevocationIdentities {
-		return fmt.Errorf("each identity is watched once, and at most %d", proof.MaxRevocationIdentities)
+	for i, a := range watched {
+		for _, b := range watched[:i] {
+			if revoke.Same(a, b) {
+				return fmt.Errorf("%s and %s are one identity: name it once", b, a)
+			}
+		}
 	}
+	if len(watched) > proof.MaxRevocationIdentities {
+		return fmt.Errorf("at most %d identities are watched", proof.MaxRevocationIdentities)
+	}
+
 	win := revoke.Window{Revoked: in.Revoked, Grace: *grace, Until: until, Lookback: *lookback,
 		Stretch: *stretch}
-	if !win.From().Before(until) || until.Sub(win.From()) > proof.MaxRevocationPeriod {
-		return fmt.Errorf("the period after the grace starts before it ends and is at most %d days",
+	seen, err := gather(root, win, watched, events, now)
+	if err != nil {
+		return err
+	}
+	if in.Kind == proof.RevokedAgent {
+		seen.ownLog(events, in.Name)
+	}
+	if err := seen.unseen(identities); err != nil {
+		return err
+	}
+	if *untilAt == "" {
+		win.Until = seen.end(until)
+	}
+	// A proof that ends before a use says so in what it signs.
+	in.Later, _ = seen.after(win.Until)
+	if !win.From().Before(win.Until) {
+		return fmt.Errorf("it is too early to say: the grace ends at %s, and records of these "+
+			"identities are here only up to %s. Ask again an hour or more after the grace",
+			win.From().Format(time.RFC3339), win.Until.Format(time.RFC3339))
+	}
+	if win.Until.Sub(win.From()) > proof.MaxRevocationPeriod {
+		return fmt.Errorf("the period after the grace is at most %d days",
 			int(proof.MaxRevocationPeriod.Hours()/24))
 	}
-	in.Identities, in.Grace, in.Until, in.Lookback, in.Stretch = watched, *grace, until, *lookback, *stretch
+	in.Identities, in.Grace, in.Until, in.Lookback, in.Stretch = watched, *grace, win.Until, *lookback, *stretch
 	in.Stretches = win.Stretches()
 
 	var lines bytes.Buffer
@@ -186,86 +227,24 @@ func proofRevocation(root string, args []string) error {
 	}
 	line(map[string]any{"kind": in.Kind, "name": in.Name, "revoked": in.Revoked,
 		"entry": in.RevokedEntry, "identities": watched})
-	wa := revoke.New(win, watched)
-	// The agents' own telemetry is their word about themselves.
-	wa.Account(otelSource)
-	if in.Kind == proof.RevokedAgent {
-		// This program's own log, verified above: every call the agent
-		// interface answered for the agent and every token it exchanged
-		// passed the gate that wrote it.
-		wa.Complete(SelfSource)
-		for _, e := range events {
-			acted := (e.Action == "mcp.call" && e.Detail["agent"] == in.Name) ||
-				(e.Principal == in.Name && e.Kind == audit.KindAI)
-			if !acted {
-				continue
-			}
-			at, perr := time.Parse(time.RFC3339Nano, e.At)
-			if perr != nil {
-				continue
-			}
-			refused := e.Outcome != audit.Success
-			wa.Event(SelfSource, "aertun:"+in.Name, at, refused)
-			if !at.Before(in.Revoked.Add(-*lookback)) && at.Before(until) {
-				line(map[string]any{"source": SelfSource, "seq": e.Seq, "at": at, "refused": refused})
-			}
+	for _, a := range seen.acts {
+		if a.at.Before(win.Until) {
+			line(map[string]any{"source": a.source, "actor": a.id, "at": a.at, "refused": a.refused,
+				"by": a.by, "unclear": a.unclear})
 		}
 	}
-	if _, err := os.Stat(spoolDir(root)); err == nil {
-		sp, err := openSpool(root, spool.Options{})
-		if err != nil {
-			return err
-		}
-		defer sp.Close()
-		ids := map[string]bool{}
-		for _, id := range watched {
-			ids[id] = true
-		}
-		readTo := until.Add(revocationLate)
-		if readTo.After(now) {
-			readTo = now.Add(time.Second)
-		}
-		err = sp.Range(in.Revoked.Add(-*lookback), readTo, func(e telemetry.Event) error {
-			// The store's copies of this program's own log are read from
-			// the log itself, verified, and not counted twice.
-			if e.Source == SelfSource || e.Source == AgentSource {
-				return nil
-			}
-			actor := ""
-			if e.Actor.Issuer != "" {
-				actor = e.Actor.Issuer + ":" + e.Actor.Value
-			}
-			if !proof.ValidSource(e.Source) {
-				// A source a proof cannot name. Its other events change
-				// nothing; one naming a watched identity would be a use or
-				// a witness left out, so it stops the proof instead.
-				if ids[actor] {
-					return fmt.Errorf("source %q saw %s, and a proof cannot name it: rename the "+
-						"feed (lower-case letters, digits, . _ / -)", e.Source, actor)
-				}
-				return nil
-			}
-			refused := e.Disposition == telemetry.DispositionBlocked ||
-				e.Disposition == telemetry.DispositionFailed
-			wa.Event(e.Source, actor, e.Time, refused)
-			if ids[actor] {
-				line(map[string]any{"source": e.Source, "actor": actor, "at": e.Time, "refused": refused})
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	in.Sources, in.Uses, in.InGrace, err = seen.weigh(root, win, events, in.Kind == proof.RevokedAgent)
+	if err != nil {
 		return err
 	}
-	in.Sources, in.Uses = wa.Result()
+	in.Opened = seen.opened()
 	if len(in.Sources) > proof.MaxRevocationSources {
 		return fmt.Errorf("%d sources saw these identities; a proof lists at most %d — watch "+
-			"fewer identities", len(in.Sources), proof.MaxRevocationSources)
+			"fewer identities, or look less far back with --lookback", len(in.Sources), proof.MaxRevocationSources)
 	}
 	for _, s := range in.Sources {
-		line(map[string]any{"source": s.Source, "quiet": s.Quiet, "of": in.Stretches})
+		line(map[string]any{"source": s.Source, "quiet": s.Quiet, "of": in.Stretches,
+			"unclear": s.Unclear, "unfollowed": s.Unfollowed})
 	}
 	in.Lines = lines.Bytes()
 	if len(events) > 0 {
@@ -319,7 +298,66 @@ func proofRevocation(root string, args []string) error {
 			w.Human("%s\n", describe(st))
 		}
 	}
+	for _, n := range seen.notes {
+		fmt.Fprintf(os.Stderr, "  note: %s\n", n)
+	}
+	if st.Predicate.Verdict == proof.Inconclusive {
+		if at, ok := seen.endingAt(root, win, events, in); ok && *untilAt == "" {
+			seen.hint("every source was still being heard at %s: --until %s covers the time up to then",
+				at.Format(time.RFC3339), at.Format(time.RFC3339))
+		} else {
+			for _, s := range ev.Sources {
+				if s.Quiet > 0 && s.Before+s.Grace > 0 && !s.Complete && !s.Account {
+					seen.hint("%s delivered nothing in %d of %d stretches of %s: look why, or, if it is often that "+
+						"quiet, ask with a longer --stretch", s.Source, s.Quiet, ev.Stretches, *stretch)
+				}
+			}
+		}
+		for _, h := range seen.hints {
+			fmt.Fprintf(os.Stderr, "  to settle it: %s\n", h)
+		}
+	}
 	return notProven(st)
+}
+
+// endingAt is an earlier end that would be proven, when what is missing is
+// only the last of a source's records.
+func (g *revokeEvidence) endingAt(root string, win revoke.Window, events []audit.Event, in proof.RevocationInput) (time.Time, bool) {
+	for _, s := range g.witnesses() {
+		if at := g.last[s]; at.Before(win.Until) {
+			win.Until = at
+		}
+	}
+	if !win.Until.Before(in.Until) || !win.From().Before(win.Until) {
+		return time.Time{}, false
+	}
+	win.Until = win.Until.Truncate(time.Second)
+	in.Until, in.Stretches = win.Until, win.Stretches()
+	var err error
+	if in.Sources, in.Uses, in.InGrace, err = g.weigh(root, win, events, in.Kind == proof.RevokedAgent); err != nil {
+		return time.Time{}, false
+	}
+	st, err := proof.ProveRevocation(in)
+	return win.Until, err == nil && st.Predicate.Verdict == proof.Proven
+}
+
+// lateness is how long after an act the slowest of the identities' own
+// systems may still deliver its record, as their mappings say.
+func lateness(root string, identities []string) (time.Duration, error) {
+	all, err := allSources(root)
+	if err != nil {
+		return 0, err
+	}
+	var most time.Duration
+	for _, id := range identities {
+		issuer, _, _ := strings.Cut(id, ":")
+		for _, s := range all {
+			if strings.EqualFold(s.Issuer, issuer) {
+				most = max(most, s.Lateness)
+			}
+		}
+	}
+	return most, nil
 }
 
 // agentDisabled is the kill switch's entry for an agent: the last one at or
@@ -355,16 +393,4 @@ func agentEnabledAfter(events []audit.Event, name string, after time.Time) (time
 		}
 	}
 	return time.Time{}, false
-}
-
-func dedupe(in []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, s := range in {
-		if !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out
 }

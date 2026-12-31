@@ -8,15 +8,16 @@
 <p align="center"><strong>The proving ground for AI security work.</strong></p>
 
 <p align="center">
-  Aertun checks what AI defenders produce — detection rules, triage verdicts,
+  You switched an AI agent off. Aertun proves whether it really stopped. It also
+  checks what AI defenders produce — detection rules, triage verdicts,
   investigations, "not affected" statements — against evidence the AI did not
-  write, and signs the result in open formats anybody can verify.
+  write, and signs every result in open formats anybody can verify.
   Self-hosted, one binary, no dependencies.
 </p>
 
 <p align="center">
   <a href="https://github.com/aertun/aertun/actions/workflows/ci.yml"><img src="https://github.com/aertun/aertun/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="licence: Apache-2.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0--only-blue" alt="licence: AGPL-3.0-only"></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="dependencies: 0"></a>
   <a href="https://aertun.github.io/"><img src="https://img.shields.io/badge/manual-aertun.github.io-informational" alt="manual"></a>
 </p>
@@ -24,6 +25,7 @@
 <p align="center">
   <a href="#quickstart">Quickstart</a> ·
   <a href="#why">Why</a> ·
+  <a href="#did-it-really-stop">Did it really stop?</a> ·
   <a href="#what-it-proves">What it proves</a> ·
   <a href="#the-wind-tunnel">Wind tunnel</a> ·
   <a href="#the-evidence-a-security-operations-core">The evidence</a> ·
@@ -51,8 +53,8 @@ Download the binary for your platform from the
 and run it — there is nothing else to install:
 
 ```bash
-curl -LO https://github.com/aertun/aertun/releases/download/v0.2.1/aertun-linux-amd64
-curl -LO https://github.com/aertun/aertun/releases/download/v0.2.1/SHA256SUMS
+curl -LO https://github.com/aertun/aertun/releases/download/v0.2.2/aertun-linux-amd64
+curl -LO https://github.com/aertun/aertun/releases/download/v0.2.2/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS && chmod +x aertun-linux-amd64
 
 ./aertun-linux-amd64 init --owner you@example.com   # a store, its Owner, and the link that adds your passkey
@@ -88,6 +90,44 @@ Aertun is the check that does not trust the author. It holds a piece of AI
 security work to evidence its author could not have written, says **proven**,
 **refuted** or **inconclusive**, and signs that — whichever it is.
 
+## Did it really stop?
+
+Deleting an agent's key does not end what the agent opened with it. An AWS
+session made from that key runs on for up to a day and a half, a key it made
+for somebody else works until it is found, and a role can come back under a new
+name. Here an agent's IAM user was stopped at 11:05, and the session it had
+opened as another role went on changing a function two hours later:
+
+```console
+$ aertun proof revocation --identity aws:arn:aws:iam::111122223333:user/triage-agent \
+    --at 2026-12-30T11:05:28Z --key content/release.key --out stop.proof.json
+REFUTED: identity/aws:arn:aws:iam::111122223333:user/triage-agent
+  FAIL  no-use-after 1 use(s) after the grace
+        - use after revocation: aws/cloudtrail/111122223333/us-east-1 as aws:arn:aws:iam::111122223333:user/triage-agent
+          at 2026-12-30T13:05:28Z by aws:arn:aws:sts::111122223333:assumed-role/deploy/night
+the verdict is refuted, and only proven passes
+```
+
+(Two checks that passed and the longer lines are left out here.) The answer is
+"proven" only when nothing acted as it **and** every system that had seen it at
+work was still being heard the whole time, so silence means it stopped and not
+that nobody was listening. (Each AWS region, GitHub organization, Google Cloud
+project and Azure subscription is held to that by itself. Records of Kubernetes
+and of sign-in systems are kept without the cluster or tenant they are from, so
+two of those count as one.) What the records here leave open — a log that went
+quiet, a record nobody could read, a session into an account that is not
+collected — makes it "inconclusive", and the answer says which. It says too what
+each log never records, such as reads of the data itself or what is typed in a
+shell that was already open, so that nobody takes the proof for more than it is.
+The program is held to a bench of more than a hundred and fifty stops whose
+truth is known, each asked three times with the records in another order; one
+wrong "proven" fails the build.
+
+It works on what you already have: an agent disabled with Aertun's own kill
+switch, or any identity in AWS (CloudTrail), GitHub (its webhooks, on every
+plan, or the audit log), Entra ID, Okta and the other
+[log sources](#integrations).
+
 ## What it proves
 
 A proof is a claim about security work, checked by a program, and signed
@@ -108,7 +148,7 @@ Ed25519 and ML-DSA-65.
 | **Reconciliation** | an agent did what it says it did | the calls its interface answered, read from the signed log, the connections its machine made, and, when declared, a model gateway's record of its key (LiteLLM) and what the systems it acts on recorded of its identity (GitHub, Okta, CloudTrail) | `aertun agent reconcile` |
 | **Not affected** | a VEX document's `not_affected` statements hold | the asset's bill of materials, advisories and reachability analysis | `aertun vuln prove-vex` |
 | **Cited evidence** | every claim in an AI's investigation report is true | the event store, with each citation run again | `aertun proof evidence` |
-| **Revocation** | after an agent was killed, or an identity revoked in another system, nothing acted as it | this program's signed log, the agent's own telemetry, and every collected source that had seen it act — each shown to have kept delivering events | `aertun proof revocation` |
+| **Revocation** | after an agent was killed, or an identity revoked in another system, nothing acted as it, nor in the sessions and with the keys it had opened in AWS | this program's signed log, the agent's own telemetry, and every collected source that had seen it act — each shown to have kept delivering events | `aertun proof revocation` |
 | **Clock** | an incident's awareness, major or material decision was made when its record says, and every reporting deadline it started was met | the signed audit log, the log's Bitcoin anchors — each held to its block's header — and the deadlines of the regimes the incident is under | `aertun incident prove` |
 | **Breach scope** | a supplier's disclosure of its own breach holds: no indicator outside the window it gave, and none inside it when it said you were not affected | your own event store, searched in the window and a margin either side, with whether the store holds each period whole | `aertun vendor check-breach` |
 | **VEX record** | over a period, an issuer's `not_affected` statements were contradicted at most this often | the not-affected proofs kept here about that issuer and signed by a key this store trusts, each verified again as it is read; uncheckable statements counted and never in the rate | `aertun vuln vex-record` |
@@ -124,7 +164,7 @@ In CI, the action runs any of these and fails the job unless the proof is
 proven:
 
 ```yaml
-- uses: Aertun/Aertun@v0.2.1
+- uses: Aertun/Aertun@v0.2.2
   with:
     args: |
       proof
@@ -234,7 +274,7 @@ evidence itself.
 
 | | |
 |---|---|
-| **Collect** | Ten connectors that read other tools with sealed credentials, twenty log sources mapped to one event shape, scheduled collection, files, and feeds other systems push to: an identity provider's security events (SSF, CAEP, RISC), Okta event hooks, signed webhooks, GenAI agent telemetry over OTLP, and another deployment's signed audit stream. Every event is kept, append-only, before anything reads it. |
+| **Collect** | Ten connectors that read other tools with sealed credentials, twenty-three log sources mapped to one event shape, scheduled collection, files, and feeds other systems push to: an identity provider's security events (SSF, CAEP, RISC), Okta event hooks, GitHub's webhooks on every plan, any signed webhook, GenAI agent telemetry over OTLP, and another deployment's signed audit stream. Every event is kept, append-only, before anything reads it. |
 | **Detect** | Rules written here or imported as Sigma, each with fixtures that must match and must not, and MITRE ATT&CK technique IDs. A new rule runs in a trial ring that records what it would raise until its record earns it the queue. Correlations across rules and platforms, suppressions that end, and indicators imported from STIX 2.1 bundles or plain lists. |
 | **Decide** | One queue of findings, ranked by risk, with every decision kept and replayable. An AI analyst writes a first pass as a suggestion a person agrees with or not; it has no way to record a decision itself. Hunting stacks any field of the stored events by rarity. |
 | **Respond** | Cases and incidents with the notification clocks each law starts (GDPR, NIS2, DORA, the Cyber Resilience Act, SEC, CIRCIA, HIPAA), playbooks, and actions on other platforms asked for by one person and approved by another. Automations that watch, ask, or act, within limits. |
@@ -367,9 +407,9 @@ no screen and no written reason, or no agent operation and no written reason.
 
 ## Measured
 
-Every figure here comes from the build being released, by a method in the
-repository, so it can be produced again. Nothing is compared with a number
-somebody else reported about their own product.
+Every figure here was measured on a release of Aertun, by a method that can be
+repeated, and says which release where that is not this one. Nothing is compared
+with a number somebody else reported about their own product.
 
 **Against outside references**
 
@@ -378,9 +418,9 @@ somebody else reported about their own product.
 | **Sigma, read** | Every one of the 4,544 `.yml` files in [SigmaHQ](https://github.com/SigmaHQ/sigma) (commit `54967d6`, 13 November 2026) reads to the same values as PyYAML's reader with type inference off. |
 | **Sigma, compiled** | 3,076 of the 3,164 core rules (97.2%), 455 of 474 emerging-threat rules (96.0%) and 140 of 141 threat-hunting rules (99.3%). Each rule refused is refused by name for a construct not implemented: a bare keyword search over the whole event (94), and the `fieldref` (6), `i` (5), `expand` (2) and `wide` (1) modifiers. |
 | **Proof signatures** | A proof's Ed25519 signature verifies with Python's `cryptography` package and its ML-DSA-65 signature with OpenSSL 3.6.2, through [verify.py](scripts/verifyproof/verify.py), which shares no code with Aertun; one changed character is refused by both. |
-| **Supply chain** | No third-party module in `go.mod`; `govulncheck` reports no reachable vulnerability on Go 1.27.4. |
+| **Supply chain** | No third-party module in `go.mod`; `govulncheck` reports no reachable vulnerability on Go 1.27.5. |
 
-**Live, end to end** — in Docker, on the release image, driving a real
+**Live, end to end** — on 0.2.0's release image, in Docker, driving a real
 Chrome with a WebAuthn virtual authenticator:
 
 | | |
@@ -390,9 +430,9 @@ Chrome with a WebAuthn virtual authenticator:
 | **HTTP and MCP** | 30 checks: sign-in and two factors, cross-site requests, rate limiting, security headers, cookies, OAuth metadata with PKCE, the agent interface's authorisation, refusals and proof verification. |
 | **OpenID Connect** | 13 checks against Keycloak 26 over HTTPS: sign-in with PKCE; one factor is asked for a passkey; an address outside the domain, a forged callback, a provider at a private address without `--reach`, and a certificate from an unknown authority are each refused. |
 | **SAML 2.0** | 7 checks against Keycloak 26: a signed assertion signs in, one factor is asked for a passkey, an address outside the domain is refused. |
-| **Test suite** | Ninety-seven packages with tests, run on every push; several walk the source and fail when a command has no screen and no written reason, or declares no privilege. |
+| **Test suite** | One hundred and one packages with tests, run on every push; several walk the source and fail when a command has no screen and no written reason, or declares no privilege. |
 
-**Speed** — four CPUs of an Intel Core i5-1235U laptop under WSL2, Go
+**Speed** — of 0.2.0, on four CPUs of an Intel Core i5-1235U laptop under WSL2, Go
 1.27.4: the median of three runs of `go test -bench . -count 3` over
 `internal/spool`, `internal/audit` and `internal/detect`, and the Sigma
 import timed three times through the binary. Every write is durable —
@@ -452,7 +492,7 @@ provenance attestation for every binary. Pick the file for your platform —
 `aertun-windows-arm64.exe` — then check it before you run it:
 
 ```bash
-VERSION=0.2.1 FILE=aertun-linux-amd64
+VERSION=0.2.2 FILE=aertun-linux-amd64
 curl -LO "https://github.com/aertun/aertun/releases/download/v$VERSION/$FILE"
 curl -LO "https://github.com/aertun/aertun/releases/download/v$VERSION/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS            # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
@@ -466,18 +506,18 @@ listed; the attestation proves which workflow, commit and tag built it.
 
 **Run the container.** `ghcr.io/aertun/aertun` is the binary alone on
 `gcr.io/distroless/static-debian12:nonroot`, with no shell, tagged with the
-version without its `v` (`0.2.1`, `0.2`, `latest`) for amd64 and arm64:
+version without its `v` (`0.2.2`, `0.2`, `latest`) for amd64 and arm64:
 
 ```bash
-docker run --rm -v aertun:/srv ghcr.io/aertun/aertun:0.2.1 --root /srv/store init --owner you@example.com
-docker run -p 8080:8080 -v aertun:/srv ghcr.io/aertun/aertun:0.2.1
+docker run --rm -v aertun:/srv ghcr.io/aertun/aertun:0.2.2 --root /srv/store init --owner you@example.com
+docker run -p 8080:8080 -v aertun:/srv ghcr.io/aertun/aertun:0.2.2
 ```
 
 The image is attested like the binaries, by the release workflow from the
 tag:
 
 ```bash
-gh attestation verify oci://ghcr.io/aertun/aertun:0.2.1 --repo aertun/aertun
+gh attestation verify oci://ghcr.io/aertun/aertun:0.2.2 --repo aertun/aertun
 ```
 
 **Build from source.** Go 1.27 or later and nothing else — `go.mod` has no
@@ -494,5 +534,8 @@ Behind a reverse proxy, set `admin.behind_tls_proxy` and `admin.base_url`;
 
 ## Licence
 
-Apache-2.0. Copyright 2026 Rashik Adhikari. See [LICENSE](LICENSE) and
-[NOTICE](NOTICE). Security reports: [SECURITY.md](SECURITY.md).
+[GNU AGPL, version 3](LICENSE) (`AGPL-3.0-only`). Copyright 2026 Rashik
+Adhikari. Running Aertun, inside a company or anywhere else, asks nothing of
+you; if you change it and let others use your copy over a network, offer them
+its source. Releases up to 0.2.1 stay under Apache-2.0. Third-party material is
+in [NOTICE](NOTICE). Security reports: [SECURITY.md](SECURITY.md).

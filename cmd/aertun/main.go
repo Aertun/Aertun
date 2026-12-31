@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command aertun is security operations for the systems an organisation
 // runs: collection, detection, cases, response and vulnerability
@@ -11,10 +11,12 @@ package main
 import (
 	"errors"
 	"fmt"
-	"github.com/aertun/aertun/internal/egress"
 	"os"
+	"regexp"
 	"strings"
 
+	"github.com/aertun/aertun/internal/admin"
+	"github.com/aertun/aertun/internal/egress"
 	"github.com/aertun/aertun/internal/out"
 )
 
@@ -52,6 +54,9 @@ type errUsage struct{ error }
 func (e errUsage) Unwrap() error { return e.error }
 
 var version = "dev"
+
+// released is what the version of a published build looks like: its tag.
+var released = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 func usage() {
 	fmt.Print(`aertun — the proving ground for AI security work
@@ -217,6 +222,11 @@ func main() {
 		filtered = append(filtered, a)
 	}
 	args = filtered
+
+	if own := "https://github.com/Aertun/Aertun"; released.MatchString(version) && admin.SourceURL == own {
+		// The source offered is this version's, not whatever is newest.
+		admin.SourceURL = own + "/tree/" + version
+	}
 
 	w = out.New(jsonMode)
 	bold, dim = w.Bold(), w.Dim()
@@ -437,8 +447,10 @@ func main() {
 	case "version", "--version", "-V":
 		fmt.Printf("aertun %s\n", version)
 		fmt.Println("Copyright (C) 2026 Rashik Adhikari")
-		fmt.Println("Licensed under the Apache License, Version 2.0 " +
-			"<https://www.apache.org/licenses/LICENSE-2.0>.")
+		fmt.Println("License AGPL-3.0-only: GNU Affero GPL, version 3 " +
+			"<https://www.gnu.org/licenses/agpl-3.0.html>.")
+		fmt.Println("This is free software: you may change and redistribute it.")
+		fmt.Println("Source: " + admin.SourceURL)
 		fmt.Println("There is NO WARRANTY, to the extent permitted by law.")
 	case "help", "-h", "--help":
 		usage()

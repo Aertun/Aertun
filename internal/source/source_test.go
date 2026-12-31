@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package source
 
@@ -403,6 +403,12 @@ func TestTheBreadthIsRealAndConsistent(t *testing.T) {
 		classes[s.Class]++
 		if s.Tool == "" {
 			t.Errorf("%s has no name a person would use", key)
+		}
+		// A proof that somebody stopped says what each log would not have
+		// shown. An agent's own telemetry supports none.
+		if s.LeavesOut == "" && s.Issuer != "otel" || len(s.LeavesOut) > 200 || strings.Trim(s.LeavesOut,
+			"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,.'()-") != "" {
+			t.Errorf("%s does not say what it leaves out, in a proof's words: %q", key, s.LeavesOut)
 		}
 	}
 	// Several classes, because a set that mapped everything to one class

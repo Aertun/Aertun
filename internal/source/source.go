@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package source turns one platform's log records into events, and says
 // loudly when it cannot.
@@ -45,6 +45,9 @@
 package source
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -84,6 +87,18 @@ type Source struct {
 	Actor  string `json:"actor,omitempty"`
 	Target string `json:"target,omitempty"`
 	Device string `json:"device,omitempty"`
+
+	// Service is who acted when it was the platform itself: the path to
+	// its service, read when a record has no Actor.
+	Service string `json:"service,omitempty"`
+	// Principal is a path every record of somebody acting has. A record
+	// with it and no Actor has changed shape, and is a miss rather than the
+	// service's.
+	Principal string `json:"principal,omitempty"`
+
+	// Elsewhere is who acted when it was somebody the platform has no
+	// identifier of its own for.
+	Elsewhere *Elsewhere `json:"elsewhere,omitempty"`
 
 	// Person is the path to the acting person's address — the email or
 	// principal name the platform knows them by. It is what joins one
@@ -130,10 +145,63 @@ type Source struct {
 	// occurs more than once is.
 	Keep []string `json:"keep,omitempty"`
 
+	// Digests are paths carried into Raw, written as Keep's are, as a digest
+	// of what is there and never the thing itself: enough to tell that two
+	// records asked for the same, and not what they asked for. A record
+	// with nothing there says NoDigest.
+	Digests []string `json:"digests,omitempty"`
+
 	// Lateness is how far behind this source runs, for the correlation
 	// watermark. Required, because a default here would be a number
 	// somebody else's source made up.
 	Lateness time.Duration `json:"lateness"`
+	// LeavesOut is what an identity can do in the tool that this stream does
+	// not record, in words a proof can carry: silence says nothing of it.
+	LeavesOut string `json:"leaves_out,omitempty"`
+}
+
+// Elsewhere is how a record names somebody another party vouches for: a
+// workload signed in through OpenID Connect, a person through SAML, a caller
+// from another account. They have no Actor, and are told from a record that
+// changed shape by the kind the platform says they are.
+type Elsewhere struct {
+	// Kind is the path to what kind of actor it was, and Kinds the ones
+	// that are from elsewhere.
+	Kind  string   `json:"kind"`
+	Kinds []string `json:"kinds"`
+	// Actors are the paths to who it was, the first that says something.
+	Actors []string `json:"actors"`
+}
+
+// who is who acted, when it was somebody from elsewhere.
+func (e *Elsewhere) who(doc any) string {
+	if e == nil || !contains(e.Kinds, connector.At(doc, e.Kind)) {
+		return ""
+	}
+	for _, p := range e.Actors {
+		if v := connector.At(doc, p); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// NoDigest is what a field of Digests holds when the record has nothing at
+// its path, which is itself something two records can have in common.
+const NoDigest = "none"
+
+// digest is a value's digest, the same however its fields were ordered.
+func digest(doc any, path string) string {
+	v, ok := connector.Value(doc, path)
+	if !ok {
+		return NoDigest
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
 }
 
 // PersonField is the raw field an event carries its acting person in.
@@ -268,6 +336,16 @@ func (s Source) Validate() error {
 		}
 		wanted[p] = true
 	}
+	for _, k := range s.Digests {
+		if _, _, ok := keepPath(k); !ok {
+			return fmt.Errorf("%s/%s digests %q, which is not a path, or a path and \" as \" a field "+
+				"name of lowercase letters, digits and underscores", s.Issuer, s.Stream, k)
+		}
+	}
+	if e := s.Elsewhere; e != nil && (e.Kind == "" || len(e.Kinds) == 0 || len(e.Actors) == 0) {
+		return fmt.Errorf("%s/%s names actors from elsewhere without saying where their kind is, "+
+			"which kinds they are, and where their names are", s.Issuer, s.Stream)
+	}
 	for _, r := range s.Require {
 		if !wanted[r] {
 			return fmt.Errorf(
@@ -307,8 +385,20 @@ type Miss struct {
 // half-populated event without noticing.
 func (s Source) Map(doc any) (telemetry.Event, []Miss) {
 	var missed []Miss
+	// An empty name is no name: a record that says somebody acted and not
+	// who has a hole where every rule and proof looks.
+	nameless := connector.At(doc, s.Actor) == ""
+	service := s.Service != "" && nameless &&
+		connector.Has(doc, s.Service) && (s.Principal == "" || !connector.Has(doc, s.Principal))
+	elsewhere := ""
+	if nameless && !service {
+		elsewhere = s.Elsewhere.who(doc)
+	}
 	for _, p := range s.Require {
-		if !connector.Has(doc, p) {
+		if p == s.Actor && nameless && (service || elsewhere != "") {
+			continue
+		}
+		if !connector.Has(doc, p) || p == s.Actor && nameless {
 			missed = append(missed, Miss{Path: p,
 				Why: "absent from the record"})
 		}
@@ -353,6 +443,16 @@ func (s Source) Map(doc any) (telemetry.Event, []Miss) {
 		}
 	}
 
+	if service {
+		if v := connector.At(doc, s.Service); v != "" {
+			e.Actor = telemetry.ID{Issuer: s.Issuer, Value: v}
+		}
+	}
+
+	if elsewhere != "" {
+		e.Actor = telemetry.ID{Issuer: s.Issuer, Value: elsewhere}
+	}
+
 	kinds := make([]telemetry.ObservableKind, 0, len(s.Observables))
 	for k := range s.Observables {
 		kinds = append(kinds, k)
@@ -374,6 +474,10 @@ func (s Source) Map(doc any) (telemetry.Event, []Miss) {
 		if v != "" {
 			e.Raw[name] = v
 		}
+	}
+	for _, k := range s.Digests {
+		p, name, _ := keepPath(k)
+		e.Raw[name] = digest(doc, p)
 	}
 	// Whatever a kept field called person said is not the acting person's
 	// address: only the path the mapping names as Person is, and only when

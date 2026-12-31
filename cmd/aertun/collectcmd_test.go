@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -17,6 +17,7 @@ import (
 	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/connector"
 	"github.com/aertun/aertun/internal/out"
+	"github.com/aertun/aertun/internal/source"
 	"github.com/aertun/aertun/internal/spool"
 	"github.com/aertun/aertun/internal/telemetry"
 )
@@ -130,14 +131,15 @@ func TestCollectingReadsWhatIsNewMapsItAndStoresItOnce(t *testing.T) {
 			t.Error("collecting the log also read the directory")
 		}
 	}
-	// The next read asks from where this one stopped, and a record the
-	// tool returns again is not stored again.
+	// The next read asks from a little before where this one stopped, since
+	// a record may reach the log after a newer one, and a record the tool
+	// returns again is not stored again.
 	tool.asked = nil
 	if err := cmdCollect(root, []string{"run"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(tool.asked[0], "since="+strings.ReplaceAll(
-		now.Add(-time.Hour).Format("2006-01-02T15"), ":", "%3A")) {
+		now.Add(-time.Hour-5*time.Minute).Format("2006-01-02T15:04"), ":", "%3A")) {
 		t.Errorf("the second read did not start at the checkpoint: %s", tool.asked[0])
 	}
 	if got = storedEvents(t, root); len(got) != 2 {
@@ -178,8 +180,70 @@ func TestCollectingReadsWhatIsNewMapsItAndStoresItOnce(t *testing.T) {
 	}
 }
 
+// The checkpoint goes back by how late a source delivers, whatever a time is
+// written as, and a quiet source's stays where it was.
+func TestACheckpointLeavesTimeForLateRecords(t *testing.T) {
+	root := connectStore(t)
+	c := collectable{S: source.Source{Lateness: 10 * time.Minute}}
+	for _, x := range []struct{ was, mark, want string }{
+		{"2026-12-30T09:00:00Z", "2026-12-30T10:00:00Z", "2026-12-30T09:50:00Z"},
+		{"2026-12-30T09:00:00Z", "2026-12-30T10:00:00.250Z", "2026-12-30T09:50:00.250Z"},
+		{"2026-12-30T09:55:00Z", "2026-12-30T10:00:00Z", "2026-12-30T09:55:00Z"},
+		{"2026-12-30T09:50:00Z", "2026-12-30T09:50:00Z", "2026-12-30T09:50:00Z"},
+		{"1798000000000", "1798003600000", "1798003000000"},
+		{"2026-12-01T00:00:00Z", "1798003600", "1798003000"},
+		{"", "cursor-7", "cursor-7"},
+	} {
+		if err := saveStates(root, map[string]connector.State{"a/b": {Watermark: x.was}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := overlapping(root, c, map[string]connector.State{"a/b": {Watermark: x.mark}})["a/b"].Watermark; got != x.want {
+			t.Errorf("%s after %s became %s, want %s", x.mark, x.was, got, x.want)
+		}
+	}
+}
+
 // A vendor renames a field: the records stop mapping, and that is said,
 // with the field, instead of the source going quiet.
+func TestTheFirstCheckpointIsWrittenAsTheToolWritesOne(t *testing.T) {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	for _, x := range []struct{ layout, was, want string }{
+		{"", "", "2026-12-30T09:00:00Z"},
+		{"epoch-ms", "", "1798621200000"},
+		{"epoch-s", "", "1798621200"},
+		{"epoch-s", "2026-12-29T09:00:00Z", "1798534800"},
+		{"epoch-s", "1798621200", ""},
+		{"", "2026-12-29T09:00:00Z", ""},
+	} {
+		if got, ok := firstMark(x.layout, x.was, now); got != x.want || ok != (x.want != "") {
+			t.Errorf("%q after %q begins at %q, want %q", x.layout, x.was, got, x.want)
+		}
+	}
+}
+
+// Reads overlap, and a record nobody could read is in more than one of them.
+// It is one record that could not be read, and not one more at every read.
+func TestAnUnreadableRecordInTheOverlapIsKeptOnce(t *testing.T) {
+	now := time.Now().UTC()
+	page := "[" + strings.Replace(oktaEvent("bad", "dana", "SUCCESS", now.Add(-62*time.Minute)), `"outcome":{"result":"SUCCESS"},`, "", 1) + "," +
+		oktaEvent("e1", "sam", "SUCCESS", now.Add(-time.Hour)) + "]"
+	root := collectSite(t, &fakeTool{answer: func(r *http.Request) (int, string, http.Header) {
+		if r.URL.Path != "/api/v1/logs" {
+			return 200, "[]", nil
+		}
+		return 200, page, nil
+	}})
+	for range 3 {
+		if err := cmdCollect(root, []string{"run", "okta/system"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := deadLetters(root).Summary("okta/system")
+	if status, _ := loadCollectStatus(root); err != nil || held.Held != 1 || status["okta/system"].Missed != 0 {
+		t.Errorf("%d held after three reads of one, and the last read missed %d: %v", held.Held, status["okta/system"].Missed, err)
+	}
+}
+
 func TestARenamedFieldIsAMissWithItsNameAndNotAQuietSource(t *testing.T) {
 	now := time.Now().UTC()
 	renamed := strings.ReplaceAll(oktaEvent("e1", "dana", "SUCCESS", now),

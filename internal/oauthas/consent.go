@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package oauthas is aertun's authorization server: the smallest OAuth 2.1
 // server that an AI agent's client can use honestly, and nothing more.

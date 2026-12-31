@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Rashik Adhikari
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # One replica: the store is a directory with one writer, and two pods
 # writing one audit log would each hold a log the other cannot verify.

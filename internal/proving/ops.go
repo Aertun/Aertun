@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package proving declares the proving ground's operations: what has been
 // proven, refuted and left inconclusive in a store, read and added to the same
@@ -61,6 +61,7 @@ var proofKinds = map[string]string{
 	proof.PredicateTriage:         "triage",
 	proof.PredicateEvidence:       "evidence",
 	proof.PredicateRevocation:     "revocation",
+	proof.PredicateRevocationV1:   "revocation",
 	proof.PredicateClock:          "clock",
 	proof.PredicateBreachScope:    "breach-scope",
 	proof.PredicateVEXRecord:      "vex-record",
@@ -356,6 +357,7 @@ func readProof(src Source) func(ops.Call) (*ops.Answer, error) {
 				return ops.Object().With("source", ops.Ours(s.Source)).
 					With("seen_before", ops.Ours(s.Before)).With("uses", ops.Ours(s.Uses)).
 					With("refused", ops.Ours(s.Refused)).With("quiet_stretches", ops.Ours(s.Quiet)).
+					With("unclear", ops.Ours(s.Unclear)).With("unfollowed", ops.Ours(s.Unfollowed)).
 					With("complete", ops.Ours(s.Complete)).With("own_account", ops.Ours(s.Account))
 			})
 			identities := ops.ListOf(v.Identities, func(s string) *ops.Answer { return ops.Ours(s) })

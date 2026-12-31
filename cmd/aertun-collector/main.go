@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command aertun-collector is aertun's read-only endpoint recorder: the
 // small user-space agent that watches what the agentless estate cannot see

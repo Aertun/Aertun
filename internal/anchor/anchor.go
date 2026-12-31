@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package anchor commits the audit log's head to Bitcoin, through
 // OpenTimestamps calendars, so that when the log said what it says can be

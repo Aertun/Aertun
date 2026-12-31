@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package config is every knob this program has, with defaults that are safe
 // and an explicit, recorded way to move any of them.
@@ -36,6 +36,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aertun/aertun/internal/audit"
 )
 
 // Kind is a setting's type, which decides how a value is parsed and validated.
@@ -76,6 +78,18 @@ type Setting struct {
 	// Params are the NIST SP 800-53 organisation-defined parameters this
 	// setting is the value of, by their OSCAL ids (ac-07_odp.01).
 	Params []string
+	// Address is that the value is an address, or a list of them, which can
+	// carry a credential in more ways than one.
+	Address bool
+}
+
+// ForLog is a setting's value as a record of it being set may hold it: for
+// an address, where it is and nothing else of it.
+func ForLog(key, value string) string {
+	if s, ok := Lookup(key); ok && s.Address {
+		return audit.OnlyWhere(value)
+	}
+	return value
 }
 
 // AcceptedRisk records a deliberate decision to run weaker than the default.

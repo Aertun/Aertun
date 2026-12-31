@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package proof
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -43,15 +46,19 @@ import (
 //     by construction for what an agent does through it: every call passes
 //     the gate that writes it, so its silence needs no stretches;
 //   - inconclusive otherwise: nothing had seen the identity act, so nothing
-//     could show it stopped; a source went quiet for a stretch; or the
-//     period after the grace is shorter than MinRevocationPeriod.
+//     could show it stopped; a source went quiet for a stretch; a record
+//     naming it could not be read or told from a use; it had opened a
+//     session or made a credential nothing here can follow; or the period
+//     after the grace is shorter than MinRevocationPeriod.
 //
 // # What it does not cover
 //
 // Systems this program does not collect, and identities nobody declared: an
 // agent's identity in another system is joined only on the issuer and value
 // the operator declares for it, never guessed, because a guess puts one
-// principal's actions on another's record. An agent's own telemetry may
+// principal's actions on another's record. Nor what it started that runs as
+// somebody else: a machine, a function or a job it left behind acts under its
+// own identity, which is to be declared. An agent's own telemetry may
 // refute a revocation — it is the agent saying it still acts — but never
 // supports one, because an agent that stops reporting has not shown it
 // stopped acting.
@@ -59,11 +66,18 @@ import (
 // RevocationVerifier and its version name this verifier.
 const (
 	RevocationVerifier        = "aertun/revoke"
-	RevocationVerifierVersion = "1"
+	RevocationVerifierVersion = "2"
 )
 
-// PredicateRevocation is the predicate of a revocation proof.
-const PredicateRevocation = "https://aertun.github.io/proof/revocation/v1"
+// PredicateRevocation is the predicate of a revocation proof, and
+// PredicateRevocationV1 of one made before 0.2.2. Version 1 says less: not
+// what could not be told, what was followed, what happened in the grace or
+// what came after the period. It is still verified, by the words it was
+// signed with, and no longer made.
+const (
+	PredicateRevocation   = "https://aertun.github.io/proof/revocation/v2"
+	PredicateRevocationV1 = "https://aertun.github.io/proof/revocation/v1"
+)
 
 // MinRevocationPeriod is the shortest period after the grace a proven
 // verdict may cover: a revocation shown to hold for a minute has not been
@@ -74,11 +88,16 @@ const MinRevocationPeriod = time.Hour
 const (
 	MaxRevocationGrace    = 24 * time.Hour
 	MaxRevocationLookback = 30 * 24 * time.Hour
+	// RevocationOpenedSince is how far back what an identity opened is
+	// followed: a key is told to be replaced within ninety days, by the
+	// benchmarks AWS accounts are measured with, and one it planted before
+	// that is named by nothing.
+	RevocationOpenedSince = 90 * 24 * time.Hour
 	MaxRevocationPeriod   = 31 * 24 * time.Hour
 	MinRevocationStretch  = time.Minute
 	MaxRevocationStretch  = 24 * time.Hour
 	// MaxRevocationSources bounds the sources one proof lists.
-	MaxRevocationSources = 64
+	MaxRevocationSources = 256
 	// MaxRevocationIdentities bounds the identities one proof matches on.
 	MaxRevocationIdentities = 16
 )
@@ -91,7 +110,8 @@ const (
 
 var (
 	issuerShape    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
-	valueShape     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$`)
+	valueShape     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/+\[\]-]{0,127}$`)
+	leavesOutShape = regexp.MustCompile(`^[A-Za-z0-9 ,.'()-]{0,200}$`)
 	connectorShape = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,63}$`)
 )
 
@@ -112,12 +132,36 @@ type RevocationSource struct {
 	Source string `json:"source"`
 	// Before is how many times it saw the identity act in the lookback.
 	Before int `json:"seen_before"`
+	// Grace is how many times it saw the identity act in the grace: not a
+	// use, and enough to say the source would have seen one.
+	Grace int `json:"seen_in_grace,omitempty"`
+	// SignIns is how many of its sign-ins to a console, before it was
+	// revoked, are recorded here and are no sign that it worked here: AWS
+	// records one in the region that served the page. Silence here since is
+	// not evidence, and is not asked for.
+	SignIns int `json:"sign_ins,omitempty"`
+	// Followed marks a source it had opened a session into, which has to
+	// have been listening whether or not it was seen there.
+	Followed bool `json:"followed,omitempty"`
 	// Uses is how many times it saw the identity act after the grace, and
 	// Refused how many attempts it says it refused or failed.
 	Uses    int `json:"uses"`
 	Refused int `json:"refused"`
 	// Quiet is how many stretches of the period it delivered nothing in.
 	Quiet int `json:"quiet_stretches"`
+	// Unclear is how many records since the grace, to the moment the proof
+	// was made, may be a use and cannot be told from one: they name the
+	// identity and could not be read, or were not kept to ask, or do not say
+	// whether the act was refused, or refused it something it had not done
+	// before, as a credential that still works is refused, or were made with
+	// a credential it had made for somebody else, or gave out the role it is.
+	Unclear int `json:"unclear,omitempty"`
+	// Unfollowed is how many sessions it opened, or credentials it made,
+	// before it was revoked that nothing here can recognise in use.
+	Unfollowed int `json:"unfollowed,omitempty"`
+	// LeavesOut is what the identity can do there that the source does not
+	// record, so that its silence says nothing of it.
+	LeavesOut string `json:"leaves_out,omitempty"`
 	// Complete marks this program's own audit log: every act it records
 	// passes the gate that writes it, so its silence is evidence.
 	Complete bool `json:"complete,omitempty"`
@@ -126,11 +170,39 @@ type RevocationSource struct {
 	Account bool `json:"own_account,omitempty"`
 }
 
+// UnmarshalJSON reads a source strictly: a count that is missing would be
+// read as none, and none is what a proven verdict rests on.
+func (s *RevocationSource) UnmarshalJSON(b []byte) error {
+	type plain RevocationSource
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode((*plain)(s)); err != nil {
+		return err
+	}
+	var said map[string]json.RawMessage
+	if err := json.Unmarshal(b, &said); err != nil {
+		return err
+	}
+	for _, field := range []string{"source", "seen_before", "uses", "refused", "quiet_stretches"} {
+		if _, ok := said[field]; !ok {
+			return fmt.Errorf("a source of a revocation proof does not say its %s", field)
+		}
+	}
+	return nil
+}
+
 // watched reports whether a source's silence after the grace could count:
-// it saw the identity act before, and it is not the subject's own account.
-// covers adds that it was listening throughout.
-func (s RevocationSource) watched() bool { return s.Before > 0 && !s.Account }
-func (s RevocationSource) covers() bool  { return s.watched() && (s.Complete || s.Quiet == 0) }
+// it saw the identity act before the grace ended or would have, and it is
+// not the subject's own account. covers adds that it was listening
+// throughout.
+func (s RevocationSource) watched() bool {
+	return (s.Before+s.Grace > 0 || s.Followed) && !s.Account
+}
+func (s RevocationSource) covers() bool { return s.watched() && (s.Complete || s.Quiet == 0) }
+
+// doubt reports whether a source, listening or not, holds something that
+// may be a use and cannot be told from one.
+func (s RevocationSource) doubt() bool { return s.Unclear+s.Unfollowed > 0 }
 
 // RevocationEvidence is what a revocation proof rests on.
 type RevocationEvidence struct {
@@ -171,13 +243,28 @@ type RevocationEvidence struct {
 	// MinPeriod is the shortest period after the grace a proven verdict may
 	// cover.
 	MinPeriod int `json:"min_period_seconds"`
+	// InGrace is the last time it was seen acting in the grace.
+	InGrace string `json:"last_in_grace,omitempty"`
+	// Later is the first use after the period, when one is known: nothing is
+	// proven of an identity that acted again.
+	Later string `json:"later_use,omitempty"`
+	// Opened is how far back the sessions and credentials it opened in AWS
+	// were looked for: ninety days, or as far as what is here can say. Without
+	// it they were not.
+	Opened string `json:"opened_since,omitempty"`
+
+	// old is that this is version 1's evidence, in version 1's words.
+	old bool
 }
 
 // RevocationUse is one act after the grace, named by source, identity and
 // time.
 type RevocationUse struct {
 	Source, Identity string
-	At               time.Time
+	// By is who the record names, when the act was done with a session the
+	// identity had opened.
+	By string
+	At time.Time
 }
 
 // RevocationInput is what a revocation proof is made from.
@@ -193,6 +280,9 @@ type RevocationInput struct {
 	Stretches    int
 	Sources      []RevocationSource
 	Uses         []RevocationUse
+	// InGrace is the last act in the grace, Later the first after the
+	// period, and Opened how far back what it opened was looked for.
+	InGrace, Later, Opened time.Time
 	// Lines are the observations read, one JSON object per line: what the
 	// subject's digest is over.
 	Lines     []byte
@@ -212,11 +302,15 @@ func Stretches(period, stretch time.Duration) int {
 }
 
 func useFailure(u RevocationUse) string {
-	return "use after revocation: " + u.Source + " as " + u.Identity + " at " +
+	s := "use after revocation: " + u.Source + " as " + u.Identity + " at " +
 		u.At.UTC().Format(time.RFC3339Nano)
+	if ValidIdentity(u.By) {
+		s += " by " + u.By
+	}
+	return s
 }
 
-func validUseFailure(s string, identities []string, sources map[string]int) bool {
+func validUseFailure(s string, identities []string, sources map[string]int, old bool) bool {
 	rest, ok := strings.CutPrefix(s, "use after revocation: ")
 	if !ok {
 		return false
@@ -227,6 +321,10 @@ func validUseFailure(s string, identities []string, sources map[string]int) bool
 	}
 	id, when, ok := strings.Cut(rest, " at ")
 	if !ok || !containsString(identities, id) {
+		return false
+	}
+	when, by, named := strings.Cut(when, " by ")
+	if named && (old || !ValidIdentity(by)) {
 		return false
 	}
 	_, err := time.Parse(time.RFC3339Nano, when)
@@ -243,6 +341,11 @@ func ProveRevocation(in RevocationInput) (*Statement, error) {
 		Uses: len(in.Uses), MinPeriod: int(MinRevocationPeriod / time.Second)}
 	for _, s := range in.Sources {
 		ev.Refused += s.Refused
+	}
+	for at, to := range map[time.Time]*string{in.InGrace: &ev.InGrace, in.Later: &ev.Later, in.Opened: &ev.Opened} {
+		if !at.IsZero() {
+			*to = instant(at)
+		}
 	}
 	if err := ev.wellFormed(); err != nil {
 		return nil, err
@@ -292,6 +395,11 @@ func (ev *RevocationEvidence) period() time.Duration {
 	revoked, until := ev.times()
 	return until.Sub(revoked.Add(time.Duration(ev.Grace) * time.Second))
 }
+
+// ownLog is the one source that is complete: this program's own log.
+const ownLog = "aertun/audit"
+
+var errNotV1 = fmt.Errorf("a version 1 revocation proof does not say this")
 
 // wellFormed refuses evidence whose shapes or numbers do not hold together,
 // on either side of signing.
@@ -344,22 +452,43 @@ func (ev *RevocationEvidence) wellFormed() error {
 	if len(ev.Sources) > MaxRevocationSources {
 		return fmt.Errorf("a revocation lists at most %d sources", MaxRevocationSources)
 	}
+	from := revoked.Add(grace)
+	within := func(s string, from, to time.Time) bool {
+		at, err := time.Parse(time.RFC3339Nano, s)
+		return s == "" || err == nil && instant(at) == s && !at.Before(from) && at.Before(to)
+	}
+	if !within(ev.InGrace, revoked, from) || !within(ev.Later, until, until.Add(100*365*24*time.Hour)) ||
+		!within(ev.Opened, revoked.Add(-RevocationOpenedSince), revoked) {
+		return fmt.Errorf("an act in the grace, one after the period, or how far back what it opened was " +
+			"looked for is dated outside where it belongs")
+	}
+	if ev.old && ev.InGrace+ev.Later+ev.Opened != "" {
+		return errNotV1
+	}
 	names := map[string]bool{}
-	uses, refused := 0, 0
+	uses, refused, inGrace := 0, 0, 0
 	for _, s := range ev.Sources {
 		if !ValidSource(s.Source) || names[s.Source] {
 			return fmt.Errorf("each source is named once, in a source's shape")
 		}
 		names[s.Source] = true
 		if s.Before < 0 || s.Uses < 0 || s.Refused < 0 || s.Quiet < 0 || s.Quiet > ev.Stretches ||
-			(s.Complete && (s.Account || s.Quiet != 0)) {
+			s.Grace < 0 || s.Unclear < 0 || s.Unfollowed < 0 || s.SignIns < 0 || !leavesOutShape.MatchString(s.LeavesOut) ||
+			(s.Complete && (s.Account || s.Quiet != 0 || ev.Kind != RevokedAgent || !ev.old && s.Source != ownLog)) {
 			return fmt.Errorf("source %s's counts do not hold together", s.Source)
 		}
+		if ev.old && (s.Grace != 0 || s.Followed || s.doubt() || s.LeavesOut != "" || s.SignIns != 0) {
+			return errNotV1
+		}
+		inGrace += s.Grace
 		uses += s.Uses
 		refused += s.Refused
 	}
 	if uses != ev.Uses || refused != ev.Refused {
 		return fmt.Errorf("the uses and refusals are not the sum of the sources'")
+	}
+	if (inGrace > 0) != (ev.InGrace != "") {
+		return fmt.Errorf("the last act in the grace is named when there was one, and only then")
 	}
 	return nil
 }
@@ -368,11 +497,16 @@ func (ev *RevocationEvidence) verdict() Verdict {
 	if ev.Uses > 0 {
 		return Refuted
 	}
-	if ev.period() < MinRevocationPeriod {
+	// Whatever the period says, an identity known to have acted after it had
+	// not stopped, and a period can be chosen to end just before.
+	if ev.period() < MinRevocationPeriod || ev.Later != "" {
 		return Inconclusive
 	}
 	watched := 0
 	for _, s := range ev.Sources {
+		if s.doubt() {
+			return Inconclusive
+		}
 		if !s.watched() {
 			continue
 		}
@@ -397,10 +531,16 @@ func (ev *RevocationEvidence) what() string {
 func (ev *RevocationEvidence) claim() string {
 	revoked, _ := ev.times()
 	from := revoked.Add(time.Duration(ev.Grace) * time.Second)
+	except := ""
+	for _, s := range ev.Sources {
+		if s.SignIns > 0 {
+			except = ", but where all that was seen is a sign-in to the console"
+		}
+	}
 	return fmt.Sprintf("Between %s and %s, after %s was revoked at %s, no source this program "+
 		"collects saw it act as %s, and every source that had seen it act in the %s before "+
-		"was delivering events throughout.", instant(from), ev.Until, ev.what(), ev.Revoked,
-		strings.Join(ev.Identities, ", "), span(time.Duration(ev.Lookback)*time.Second))
+		"was delivering events throughout%s.", instant(from), ev.Until, ev.what(), ev.Revoked,
+		strings.Join(ev.Identities, ", "), span(time.Duration(ev.Lookback)*time.Second), except)
 }
 
 // span says a duration in the largest whole unit it is.
@@ -440,6 +580,24 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 
 	noUse := Check{Name: "no-use-after", Passed: ev.Uses == 0,
 		Detail: fmt.Sprintf("%d use(s) after the grace", ev.Uses)}
+	inGrace := 0
+	for _, s := range ev.Sources {
+		inGrace += s.Grace
+	}
+	if inGrace > 0 {
+		noUse.Detail += fmt.Sprintf("; %d act(s) in the grace, the last at %s", inGrace, ev.InGrace)
+	}
+	if ev.Later != "" {
+		noUse.Detail += fmt.Sprintf("; it acted again at %s, after the period this covers, so it had not stopped", ev.Later)
+	}
+	switch {
+	case ev.old:
+	case ev.Opened != "":
+		noUse.Detail += fmt.Sprintf("; what is done in an AWS session it opened since %s counts as it, "+
+			"where the opening is recorded in a log collected here", ev.Opened)
+	default:
+		noUse.Detail += "; what is done under another name, with something it had opened or made before, is not counted"
+	}
 	if ev.Refused > 0 {
 		noUse.Detail += fmt.Sprintf("; %d attempt(s) were refused or failed, which shows the "+
 			"revocation holding and the credential still being tried", ev.Refused)
@@ -452,28 +610,55 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 
 	watch := Check{Name: "sources-watching", Passed: true}
 	var parts []string
-	watched := 0
+	watched, quiet, unclear, unfollowed := 0, false, 0, 0
 	for _, s := range ev.Sources {
+		quiet = quiet || s.watched() && !s.covers()
+		unclear, unfollowed = unclear+s.Unclear, unfollowed+s.Unfollowed
 		switch {
 		case s.Account:
 			parts = append(parts, fmt.Sprintf("%s is its own account, which can refute and not support", s.Source))
+		case !s.watched() && s.SignIns > 0:
+			parts = append(parts, fmt.Sprintf("%s recorded %d sign-in(s) to the console, which AWS records where "+
+				"the page was served from, and nothing else it did, so its silence is not counted", s.Source, s.SignIns))
 		case !s.watched():
 			parts = append(parts, fmt.Sprintf("%s had not seen it act before", s.Source))
+		case s.Before == 0 && s.Grace == 0:
+			watched++
+			parts = append(parts, fmt.Sprintf("%s is where a session or a key it had made leads, and was quiet in "+
+				"%d of %d stretch(es) of %s", s.Source, s.Quiet, ev.Stretches,
+				span(time.Duration(ev.Stretch)*time.Second)))
 		case s.Complete:
 			watched++
-			parts = append(parts, fmt.Sprintf("%s saw it act %d time(s) before and records every "+
-				"act through this program", s.Source, s.Before))
+			every := "call through its agent interface"
+			if ev.old {
+				every = "act through this program"
+			}
+			parts = append(parts, fmt.Sprintf("%s saw it act %d time(s) before and records every %s", s.Source, s.Before, every))
 		default:
 			watched++
-			parts = append(parts, fmt.Sprintf("%s saw it act %d time(s) before and was quiet in "+
-				"%d of %d stretch(es) of %s", s.Source, s.Before, s.Quiet, ev.Stretches,
+			saw := fmt.Sprintf("saw it act %d time(s) before", s.Before)
+			if s.Before == 0 {
+				saw = "first saw it act in the grace"
+			}
+			parts = append(parts, fmt.Sprintf("%s %s and was quiet in "+
+				"%d of %d stretch(es) of %s", s.Source, saw, s.Quiet, ev.Stretches,
 				span(time.Duration(ev.Stretch)*time.Second)))
 		}
 	}
 	watch.Detail = fmt.Sprintf("%d source(s) had seen it act in the %s before", watched,
 		span(time.Duration(ev.Lookback)*time.Second))
+	if !ev.old {
+		watch.Detail = fmt.Sprintf("%d source(s) would have shown it acting, by what each had seen in the %s before",
+			watched, span(time.Duration(ev.Lookback)*time.Second))
+	}
 	if len(parts) > 0 {
 		watch.Detail += ": " + strings.Join(parts, "; ")
+	}
+	for i, s := range ev.Sources {
+		same := func(o RevocationSource) bool { return o.watched() && o.LeavesOut == s.LeavesOut }
+		if s.watched() && s.LeavesOut != "" && !slices.ContainsFunc(ev.Sources[:i], same) {
+			watch.Detail += fmt.Sprintf("; %s does not record %s", s.Source, s.LeavesOut)
+		}
 	}
 	if ev.verdict() == Inconclusive {
 		switch {
@@ -482,9 +667,19 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 				"proven verdict needs", span(MinRevocationPeriod))
 		case watched == 0:
 			watch.Detail += "; nothing had seen it act, so nothing could show it stopped"
-		default:
+		case quiet:
 			watch.Detail += "; a source that had seen it act went quiet, so its silence then " +
 				"shows nothing"
+		}
+		if unclear > 0 {
+			watch.Detail += fmt.Sprintf("; %d record(s) since leave open whether it was "+
+				"stopped: they could not be read or kept, do not say whether it was refused, refused "+
+				"it something it had not done before, were made with a credential it had made for "+
+				"somebody else, gave out the role it is, or say it happened before", unclear)
+		}
+		if unfollowed > 0 {
+			watch.Detail += fmt.Sprintf("; it had opened %d session(s) or credential(s) that "+
+				"nothing here can recognise in use", unfollowed)
 		}
 	}
 	return []Check{revoked, noUse, watch}
@@ -493,6 +688,14 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 // validate refuses evidence whose numbers do not add up, do not support the
 // verdict, or do not account for every word the statement says.
 func (ev *RevocationEvidence) validate(s *Statement) error {
+	ev.old = s.PredicateType == PredicateRevocationV1
+	version := RevocationVerifierVersion
+	if ev.old {
+		version = "1"
+	}
+	if s.Predicate.Verifier.Version != version {
+		return fmt.Errorf("a proof of this version is made by version %s of its verifier", version)
+	}
 	if err := ev.wellFormed(); err != nil {
 		return err
 	}
@@ -509,7 +712,7 @@ func (ev *RevocationEvidence) validate(s *Statement) error {
 	var listed []string
 	for i, c := range s.Predicate.Checks {
 		for _, f := range c.Failures {
-			if i != 1 || !validUseFailure(f, ev.Identities, uses) {
+			if i != 1 || !validUseFailure(f, ev.Identities, uses, ev.old) {
 				return fmt.Errorf("a failure in a revocation proof names a use after the grace, " +
 					"by a source that saw one and an identity it was matched on, and nothing else")
 			}

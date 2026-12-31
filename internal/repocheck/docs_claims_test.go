@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package repocheck
 
@@ -95,20 +95,21 @@ func read(t *testing.T, name string) string {
 // that do not apply.
 func TestTheReadmeClaimsTheLicenceThisRepositoryCarries(t *testing.T) {
 	licence := read(t, "LICENSE")
-	if !strings.Contains(licence, "Apache License") ||
-		!strings.Contains(licence, "Version 2.0, January 2004") {
-		t.Fatal("LICENSE is not the Apache License 2.0")
+	if !strings.Contains(licence, "GNU AFFERO GENERAL PUBLIC LICENSE") ||
+		!strings.Contains(licence, "Version 3, 19 November 2007") {
+		t.Fatal("LICENSE is not the GNU AGPL, version 3")
 	}
 	states := map[string]bool{"README.md": true, "NOTICE": true, "AUTHORS": true,
 		"CONTRIBUTING.md": true, "GOVERNANCE.md": true, "INSTALL": true}
 	for _, name := range []string{"README.md", "NOTICE", "AUTHORS", "CONTRIBUTING.md",
 		"GOVERNANCE.md", "INSTALL", "NEWS", "SECURITY.md"} {
 		body := read(t, name)
-		if states[name] && !strings.Contains(body, "Apache") {
-			t.Errorf("%s does not say the licence is Apache-2.0", name)
+		if states[name] && !strings.Contains(body, "AGPL") {
+			t.Errorf("%s does not say the licence is the AGPL", name)
 		}
-		for _, stale := range []string{"AGPL", "Affero", "LicenseRef-aertun-Commercial",
-			"LICENSING.md", "CLA.md"} {
+		for _, stale := range []string{"AGPL-3.0-or-later", "LicenseRef-aertun-Commercial",
+			"LICENSING.md", "CLA.md", "licensed under the Apache", "Licensed under the Apache",
+			"licensed under the [Apache"} {
 			if strings.Contains(body, stale) {
 				t.Errorf("%s still mentions %q, from a licence arrangement this "+
 					"repository no longer has", name, stale)
@@ -123,8 +124,8 @@ func TestTheReadmeClaimsTheLicenceThisRepositoryCarries(t *testing.T) {
 	if badge == nil {
 		t.Fatal("the README has no licence badge to check")
 	}
-	if got := strings.ReplaceAll(badge[1], "--", "-"); got != "Apache-2.0" {
-		t.Errorf("the README badge says %q and LICENSE is Apache-2.0", got)
+	if got := strings.ReplaceAll(badge[1], "--", "-"); got != "AGPL-3.0-only" {
+		t.Errorf("the README badge says %q and LICENSE is AGPL-3.0-only", got)
 	}
 }
 
@@ -133,7 +134,7 @@ func TestTheReadmeClaimsTheLicenceThisRepositoryCarries(t *testing.T) {
 // A file vendored into another codebase carries only its header, so the
 // header has to be there and has to be the identifier LICENSE states.
 func TestEverySourceFileCarriesTheLicenceHeader(t *testing.T) {
-	const want = "Apache-2.0"
+	const want = "AGPL-3.0-only"
 
 	out, err := exec.Command("git", "ls-files",
 		"*.go", "*.py", "*.mjs").Output()
@@ -190,11 +191,11 @@ func TestEverySourceFileNamesTheCopyrightHolder(t *testing.T) {
 	}
 }
 
-// The licence text is Apache's own, and the copy a REUSE scanner follows the
+// The licence text is the FSF's own, and the copy a REUSE scanner follows the
 // identifier to is the same text, with no other licence beside it.
 func TestTheLicenceTextIsOneText(t *testing.T) {
-	if read(t, "LICENSES/Apache-2.0.txt") != read(t, "LICENSE") {
-		t.Error("LICENSES/Apache-2.0.txt differs from LICENSE. The licence " +
+	if read(t, "LICENSES/AGPL-3.0-only.txt") != read(t, "LICENSE") {
+		t.Error("LICENSES/AGPL-3.0-only.txt differs from LICENSE. The licence " +
 			"text is not ours to edit, and two copies of it must be one copy")
 	}
 	entries, err := os.ReadDir("LICENSES")
@@ -202,7 +203,7 @@ func TestTheLicenceTextIsOneText(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Name() != "Apache-2.0.txt" {
+		if e.Name() != "AGPL-3.0-only.txt" {
 			t.Errorf("LICENSES/%s is a licence no file in this repository is under", e.Name())
 		}
 	}

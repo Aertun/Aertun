@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package source
 
@@ -32,7 +32,7 @@ func Known() []Source {
 		// Endpoint and device: what is running, and on whose machine.
 		crowdstrikeDetections(), jamfEvents(),
 		// The software supply chain and what runs from it.
-		githubAudit(), kubernetesAudit(),
+		githubAudit(), githubWebhook(), kubernetesAudit(),
 		// Network and the edge.
 		cloudflareFirewall(),
 		// The applications the business actually keeps its data in.
@@ -53,6 +53,9 @@ func Known() []Source {
 	}
 }
 
+// openSession is what a log of sign-ins leaves out.
+const openSession = "what is done in a session that was already open, or, as it is kept here, which of several tenants a record is from"
+
 // cloudTrail is AWS's API audit trail.
 func cloudTrail() Source {
 	return Source{
@@ -62,7 +65,17 @@ func cloudTrail() Source {
 		// The ARN rather than the user name: a name is reused across
 		// accounts and an ARN is not, and workforce joins on what is
 		// unique.
-		Actor:   "userIdentity.arn",
+		Actor: "userIdentity.arn",
+		// AWS's own services act for themselves without an ARN.
+		Service: "userIdentity.invokedBy", Principal: "userIdentity.principalId",
+		// A pod's web identity, a person's SAML sign-in, a caller from
+		// another account and a person of IAM Identity Center have no ARN
+		// here.
+		Elsewhere: &Elsewhere{Kind: "userIdentity.type",
+			Kinds: []string{"WebIdentityUser", "SAMLUser", "AWSAccount",
+				"IdentityCenterUser", "BuilderIdUser", "Directory", "Unknown"},
+			Actors: []string{"userIdentity.principalId", "userIdentity.onBehalfOf.userId",
+				"userIdentity.userName", "userIdentity.accountId"}},
 		Target:  "eventSource",
 		Message: "eventName",
 		// CloudTrail reports failure by the presence of an error code
@@ -77,10 +90,44 @@ func cloudTrail() Source {
 		Require: []string{"eventTime", "eventName", "userIdentity.arn"},
 		Keep: []string{"eventName", "eventSource", "awsRegion",
 			"errorCode", "recipientAccountId", "userIdentity.type",
-			"readOnly"},
+			"readOnly",
+			// Which key acted, and which key or session a call made: an
+			// identity that is stopped goes on in the sessions it opened,
+			// and only the key's id joins the two. An id is not a secret.
+			"userIdentity.accessKeyId as key_id",
+			"userIdentity.principalId as user_id",
+			"responseElements.credentials.accessKeyId as made_session",
+			"responseElements.accessKey.accessKeyId as made_key",
+			"responseElements.assumedRoleUser.arn as made_role",
+			// Whose credential a call made, and in which account.
+			"requestParameters.userName as made_for",
+			"requestParameters.targetPrincipal as made_in",
+			"requestParameters.roleArn as asked_role",
+			// A session is taken to the console under its own name with
+			// another key, and a person switching role there is named by the
+			// role and only here by themselves.
+			"responseElements.federatedUser.arn as made_federated",
+			"additionalEventData.SwitchFrom as switched_from",
+			// Which key or credential a call turned on, off or deleted.
+			"requestParameters.accessKeyId as named_key",
+			"requestParameters.status as set_status",
+			"responseElements.serviceSpecificCredential.serviceSpecificCredentialId as made_service_id",
+			"requestParameters.serviceSpecificCredentialId as named_service_id",
+			"responseElements.sSHPublicKey.sSHPublicKeyId as made_ssh_id",
+			"requestParameters.sSHPublicKeyId as named_ssh_id",
+			"responseElements.certificate.certificateId as made_cert_id",
+			"requestParameters.certificateId as named_cert_id",
+			// A failed console sign-in has no error code: this says so.
+			"responseElements.ConsoleLogin as signin"},
+		// A refusal shows a stop holding only when the very same was
+		// allowed before.
+		Digests: []string{"requestParameters as request"},
 		// Delivery is documented as typically within about fifteen
 		// minutes of an API call, and batches rather than streams.
 		Lateness: 15 * time.Minute,
+		LeavesOut: "acts on the data itself, such as reading an object, unless the trail records data " +
+			"events, what is typed in a shell it had opened, or that a program left running under another " +
+			"role is its doing",
 	}
 }
 
@@ -108,7 +155,8 @@ func entraSignIn() Source {
 			"clientAppUsed", "conditionalAccessStatus",
 			"riskLevelDuringSignIn", "location.countryOrRegion",
 			"status.errorCode", "status.failureReason"},
-		Lateness: 10 * time.Minute,
+		Lateness:  10 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -136,7 +184,8 @@ func workspaceLogin() Source {
 		Require: []string{"id.time", "actor.profileId", "events.name"},
 		Keep: []string{"actor.email", "id.applicationName", "events.name",
 			"events.type"},
-		Lateness: 30 * time.Minute,
+		Lateness:  30 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -160,7 +209,8 @@ func oktaSystem() Source {
 		Keep: []string{"eventType", "outcome.result", "outcome.reason",
 			"actor.alternateId", "securityContext.isProxy",
 			"client.geographicalContext.country"},
-		Lateness: 5 * time.Minute,
+		Lateness:  5 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -183,6 +233,8 @@ func azureActivity() Source {
 		Keep: []string{"operationName.value as operation", "status.value as status", "level",
 			"resourceGroupName", "subscriptionId", "category.value as category"},
 		Lateness: 20 * time.Minute,
+		LeavesOut: "reads, acts on the data itself, or what was done with a key of a resource or with a " +
+			"managed identity it could use",
 	}
 }
 
@@ -264,8 +316,12 @@ func gcpAudit() Source {
 			"protoPayload.authenticationInfo.principalEmail"},
 		Keep: []string{"protoPayload.methodName",
 			"protoPayload.serviceName", "protoPayload.status.message",
-			"resource.type", "severity", "logName"},
+			"resource.type", "severity", "logName",
+			// Which key a call made, as the call that deletes it names it.
+			"protoPayload.response.name as made_name"},
 		Lateness: 10 * time.Minute,
+		LeavesOut: "acts on the data itself unless data access logs are on, or that a program left " +
+			"running under a service account is its doing",
 	}
 }
 
@@ -285,7 +341,8 @@ func duoAuth() Source {
 		Require: []string{"isotimestamp", "user.key", "result"},
 		Keep: []string{"result", "reason", "factor", "user.name as user_name",
 			"application.name as application", "access_device.location.country"},
-		Lateness: 5 * time.Minute,
+		Lateness:  5 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -312,7 +369,8 @@ func crowdstrikeDetections() Source {
 		Keep: []string{"max_severity_displayname", "status",
 			"behaviors.tactic", "behaviors.technique",
 			"behaviors.pattern_disposition", "device.platform_name"},
-		Lateness: 2 * time.Minute,
+		Lateness:  2 * time.Minute,
+		LeavesOut: "whatever Falcon raised no detection for",
 	}
 }
 
@@ -331,7 +389,8 @@ func jamfEvents() Source {
 			"webhook.webhookEvent"},
 		Keep: []string{"webhook.webhookEvent", "event.deviceName",
 			"event.osVersion", "event.model", "event.serialNumber"},
-		Lateness: 10 * time.Minute,
+		Lateness:  10 * time.Minute,
+		LeavesOut: "what is done on a device or in Jamf Pro that sends no event",
 	}
 }
 
@@ -352,9 +411,33 @@ func githubAudit() Source {
 		Observables: map[telemetry.ObservableKind]string{
 			telemetry.ObservableIP: "actor_ip",
 		},
-		Require:  []string{"@timestamp", "actor", "action"},
-		Keep:     []string{"action", "repo", "org", "business", "actor_ip"},
+		Require: []string{"@timestamp", "actor", "action"},
+		Keep: []string{"action", "repo", "org", "business", "actor_ip",
+			// The number behind a login, which outlasts the login; which key
+			// was added and whose it is; and which run ended, begun when.
+			"actor_id", "user", "fingerprint", "started_at", "run_attempt", "event as trigger"},
 		Lateness: 5 * time.Minute,
+		LeavesOut: "clones, fetches and pushes unless Git events are collected with it, or what an app, " +
+			"a key or a token it set up does",
+	}
+}
+
+// githubWebhook is what GitHub sends the moment something happens, which
+// every plan has and the audit log's API is not needed for. Its records are
+// the ones inbound.GitHubRecord makes of a delivery.
+func githubWebhook() Source {
+	return Source{
+		Issuer: "github", Tool: "GitHub", Stream: "webhook",
+		Class: telemetry.ClassAPIActivity, Activity: 1,
+		Time: "arrived", Layout: time.RFC3339Nano,
+		Actor: "actor", Target: "repo", Message: "what",
+		Require: []string{"arrived", "event"},
+		Keep: []string{"event", "action", "account", "repo", "sender_type",
+			"follows", "trigger", "delivery", "sha256", "actor_id", "deploy_key",
+			"via", "app_id", "acted_at", "said_at", "same_act", "rerun", "hook_repo"},
+		Lateness: time.Minute,
+		LeavesOut: "clones and fetches, who cancelled a run or set a deployment's status, events the webhook " +
+			"is not set to send, a delivery lost or not signed right, or what an app or a key it set up does",
 	}
 }
 
@@ -377,8 +460,15 @@ func kubernetesAudit() Source {
 			"verb"},
 		Keep: []string{"verb", "objectRef.resource",
 			"objectRef.namespace", "objectRef.name",
-			"responseStatus.code", "annotations"},
+			"responseStatus.code", "annotations",
+			// One request is recorded at each stage of it, under one id.
+			"auditID as same_act", "objectRef.subresource as subresource"},
+		// The same request is the same thing asked for of the same object.
+		Digests:  []string{"objectRef as request"},
 		Lateness: 2 * time.Minute,
+		LeavesOut: "requests the audit policy does not log, what is done in a shell, forward or watch " +
+			"already open, which cluster a request was made to, or that a workload left running under another " +
+			"account is its doing",
 	}
 }
 
@@ -398,7 +488,8 @@ func cloudflareFirewall() Source {
 		Require: []string{"datetime", "clientIP", "action"},
 		Keep: []string{"action", "ruleId", "source",
 			"clientCountry", "clientAsn", "clientRequestHTTPMethodName"},
-		Lateness: 3 * time.Minute,
+		Lateness:  3 * time.Minute,
+		LeavesOut: "requests no firewall rule matched",
 	}
 }
 
@@ -422,7 +513,8 @@ func salesforceLogin() Source {
 		Require: []string{"LoginTime", "UserId", "Status"},
 		Keep: []string{"Status", "LoginType", "Application",
 			"ApiType", "Browser", "Platform", "CountryIso"},
-		Lateness: 15 * time.Minute,
+		Lateness:  15 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -439,9 +531,10 @@ func slackAudit() Source {
 			telemetry.ObservableIP:    "context.ip_address",
 			telemetry.ObservableEmail: "actor.user.email",
 		},
-		Require:  []string{"date_create", "actor.user.id", "action"},
-		Keep:     []string{"action", "entity.type", "context.ua"},
-		Lateness: 10 * time.Minute,
+		Require:   []string{"date_create", "actor.user.id", "action"},
+		Keep:      []string{"action", "entity.type", "context.ua"},
+		Lateness:  10 * time.Minute,
+		LeavesOut: "messages and reads, or what an app or a token it set up does",
 	}
 }
 
@@ -464,7 +557,8 @@ func snowflakeLogins() Source {
 		Keep: []string{"IS_SUCCESS", "ERROR_MESSAGE",
 			"FIRST_AUTHENTICATION_FACTOR", "SECOND_AUTHENTICATION_FACTOR",
 			"REPORTED_CLIENT_TYPE"},
-		Lateness: 30 * time.Minute,
+		Lateness:  30 * time.Minute,
+		LeavesOut: openSession,
 	}
 }
 
@@ -500,6 +594,8 @@ func linuxAuditd() Source {
 		Keep: []string{"type", "exe", "auid", "uid", "res", "key",
 			"comm", "tty", "syscall", "addr", "port"},
 		Lateness: time.Minute,
+		LeavesOut: "what no audit rule watches, or that a program left running under another account is " +
+			"its doing",
 	}
 }
 
@@ -522,7 +618,8 @@ func evmLogs() Source {
 			"log_index", "arg0_name", "arg0", "arg1_name", "arg1",
 			"arg2_name", "arg2"},
 		// A block is final in minutes, and an explorer indexes behind it.
-		Lateness: 10 * time.Minute,
+		Lateness:  10 * time.Minute,
+		LeavesOut: "what a contract does without emitting an event",
 	}
 }
 
@@ -613,7 +710,8 @@ func openaiAudit() Source {
 			"service_account", "login_error"},
 		// The log is written as the action happens; a few minutes covers a
 		// batched read.
-		Lateness: 5 * time.Minute,
+		Lateness:  5 * time.Minute,
+		LeavesOut: "requests to the models, or what is done with a key it made",
 	}
 }
 
@@ -658,7 +756,8 @@ func anthropicAudit() Source {
 			"role_now", "role_was", "invite", "auth_method", "mfa_method"},
 		// Activities are queryable within a minute of occurring; the read
 		// is scheduled, so two minutes covers it.
-		Lateness: 2 * time.Minute,
+		Lateness:  2 * time.Minute,
+		LeavesOut: "requests to the models, or what is done with a key it made",
 	}
 }
 
@@ -699,7 +798,8 @@ func litellmRequests() Source {
 			"error_information.error_class", "error_information.error_code"},
 		// The logger batches and flushes every five seconds by default
 		// (DEFAULT_FLUSH_INTERVAL_SECONDS); a minute covers a slow flush.
-		Lateness: time.Minute,
+		Lateness:  time.Minute,
+		LeavesOut: "requests that do not go through the gateway",
 	}
 }
 
@@ -733,6 +833,7 @@ func wazuhAlerts() Source {
 			"data.srcport as srcport", "data.dstip as dstip", "syscheck.event as fim_event", "full_log"},
 		// The integrator hands an alert over as it is written; alerts.json
 		// collected by file is as late as the collection.
-		Lateness: 2 * time.Minute,
+		Lateness:  2 * time.Minute,
+		LeavesOut: "whatever no Wazuh rule raised an alert for",
 	}
 }

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Driving a real browser at the passkey routes.
 //
@@ -17,13 +17,18 @@
 // No dependencies: Node has had a global WebSocket and fetch for some time,
 // and the protocol is JSON over one socket.
 //
-//   node scripts/passkey/browsercheck.mjs http://127.0.0.1:PORT SESSION_TOKEN
+//   node scripts/passkey/browsercheck.mjs http://localhost:PORT ENROLMENT_LINK
+//   node scripts/passkey/browsercheck.mjs http://localhost:PORT SESSION_TOKEN
 
-const [base, token] = process.argv.slice(2);
-if (!base || !token) {
-  console.error("usage: browsercheck.mjs <base-url> <session-token>");
+const [base, given] = process.argv.slice(2);
+if (!base || !given) {
+  console.error("usage: browsercheck.mjs <base-url> <enrolment-link | session-token>");
   process.exit(2);
 }
+// The one-time link a new store's Owner is given, or a token for somebody
+// who has a session already: both pages hold the same ceremony.
+const link = given.includes("/enrol/") ? new URL(given).pathname : null;
+const token = link ? null : given;
 
 const DEBUG_PORT = 9333;
 const { spawn } = await import("node:child_process");
@@ -95,7 +100,7 @@ async function main() {
   // The session, set directly rather than by driving the sign-in form: this
   // is a test of the passkey routes, not of the token form.
   const url = new URL(base);
-  await send("Network.setCookie", {
+  if (token) await send("Network.setCookie", {
     name: "aertun_token", value: token,
     domain: url.hostname, path: "/", httpOnly: true,
   });
@@ -127,13 +132,13 @@ async function main() {
   };
 
   // -- registration --------------------------------------------------------
-  await go("/passkeys");
+  await go(link || "/passkeys");
 
   const scriptRan = await evaluate(
     `typeof document.getElementById('add') === 'object' &&
      document.getElementById('add') !== null`);
   if (!scriptRan) {
-    fail("the passkeys screen has no add button; not signed in?");
+    fail("the page has no add button; not signed in, or the link was used?");
     return;
   }
 

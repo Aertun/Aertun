@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Follows each request through a Keycloak sign-in in Chromium and keeps the
 // SAMLResponse posted back, without anything listening on the service side.

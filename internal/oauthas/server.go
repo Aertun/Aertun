@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package oauthas
 
@@ -95,6 +95,9 @@ type Server struct {
 	// another package, and look like them. Empty draws the page without.
 	Brand template.HTML
 	Icon  template.URL
+	// SourceURL is where this program's source is, which the licence has
+	// everybody who meets it over a network offered.
+	SourceURL string
 
 	// Now is the clock, overridable in tests.
 	Now func() time.Time
@@ -345,6 +348,7 @@ var page = template.Must(template.New("page").Parse(`<!doctype html>
 <section class="signin-panel">
 {{with .Brand}}<p class="brand">{{.}}</p>{{end}}
 {{template "body" .}}
+{{with .SourceURL}}<p class="help">Aertun is free software under the GNU AGPL, version 3. <a href="{{.}}" rel="noopener noreferrer">Source code</a>.</p>{{end}}
 </section>
 </main>
 </body>
@@ -437,7 +441,7 @@ func (s *Server) showAsk(w http.ResponseWriter, r *http.Request, q url.Values) {
 	entry, _, _ := s.Agents.Get(a.client)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = consentTmpl.ExecuteTemplate(w, "page", map[string]any{
-		"Title": "Agent consent", "Brand": s.Brand, "Icon": s.Icon,
+		"Title": "Agent consent", "Brand": s.Brand, "Icon": s.Icon, "SourceURL": s.SourceURL,
 		"Agent": a.client, "Owner": entry.Owner, "Person": person,
 		"Reach": reach(bundle), "Resource": s.Resource,
 		"Hours":  int(MaxConsentTTL / time.Hour),
@@ -737,5 +741,5 @@ func (s *Server) refusePage(w http.ResponseWriter, status int, why string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = refusalTmpl.ExecuteTemplate(w, "page", map[string]any{
-		"Title": "Refused", "Brand": s.Brand, "Icon": s.Icon, "Why": why})
+		"Title": "Refused", "Brand": s.Brand, "Icon": s.Icon, "SourceURL": s.SourceURL, "Why": why})
 }

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package spool is where events land before anything reasons about them.
 //
@@ -65,6 +65,7 @@ package spool
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -142,6 +143,11 @@ type Segment struct {
 	// skips files on, and the distinction is the package's whole thesis.
 	First time.Time `json:"first"`
 	Last  time.Time `json:"last"`
+	// Spanned says that they are the earliest and the latest arrival inside.
+	// Versions before 0.2.2 kept the first and the last line written, which
+	// are not the same once a clock is set back or a delivery waits for its
+	// store, and a reader then skipped the whole file.
+	Spanned bool `json:"spanned,omitempty"`
 	// Earliest and Latest are the event times inside, kept so a query for a
 	// period can skip a segment whose contents are entirely outside it
 	// without reading it. Advisory: a source with a wrong clock widens these
@@ -159,6 +165,18 @@ type Segment struct {
 
 // Sealed reports whether the segment is closed and digested.
 func (s Segment) Sealed() bool { return s.Digest != "" }
+
+// arrivedIn reports whether an arrival in [from, to) may be in the segment.
+// One not known to be spanned holds the arrivals of one day, which is all
+// that is said of it.
+func (s Segment) arrivedIn(from, to time.Time) bool {
+	first, last := s.First, s.Last
+	if !s.Spanned {
+		first = first.UTC().Truncate(24 * time.Hour)
+		last = first.Add(24*time.Hour - time.Nanosecond)
+	}
+	return (to.IsZero() || first.Before(to)) && (from.IsZero() || !last.Before(from))
+}
 
 // Hold pins segments against retention.
 type Hold struct {
@@ -406,7 +424,12 @@ func (s *Spool) AppendBatch(events []telemetry.Event) ([]string, error) {
 			buf = append(append(buf, lines[end]...), '\n')
 			seg.Events++
 			seg.Bytes += int64(len(lines[end])) + 1
-			seg.Last = e.Received
+			if e.Received.Before(seg.First) {
+				seg.First = e.Received
+			}
+			if e.Received.After(seg.Last) {
+				seg.Last = e.Received
+			}
 			if seg.Earliest.IsZero() || e.Time.Before(seg.Earliest) {
 				seg.Earliest = e.Time
 			}
@@ -511,7 +534,7 @@ func (s *Spool) ensure(at time.Time) error {
 	}
 	s.open = f
 	s.idx.Segments = append(s.idx.Segments,
-		Segment{Name: name, First: at, Last: at})
+		Segment{Name: name, First: at, Last: at, Spanned: true})
 	s.cur = len(s.idx.Segments) - 1
 	return nil
 }
@@ -737,10 +760,7 @@ func (s *Spool) RangeWhere(from, to time.Time, keep func(Segment) bool,
 	}
 	var reads []func(func(telemetry.Event) error) error
 	for _, seg := range s.Segments() {
-		if !to.IsZero() && !seg.First.Before(to) {
-			continue
-		}
-		if !from.IsZero() && seg.Last.Before(from) {
+		if !seg.arrivedIn(from, to) {
 			continue
 		}
 		if keep != nil && !keep(seg) {
@@ -802,10 +822,7 @@ func (s *Spool) RangeWhereEqual(from, to time.Time, field, value string,
 	}
 	var reads []func(func(telemetry.Event) error) error
 	for _, seg := range s.Segments() {
-		if !to.IsZero() && !seg.First.Before(to) {
-			continue
-		}
-		if !from.IsZero() && seg.Last.Before(from) {
+		if !seg.arrivedIn(from, to) {
 			continue
 		}
 		if keep != nil && !keep(seg) {
@@ -839,7 +856,7 @@ func (s *Spool) equalsIn(seg Segment, from, to time.Time, field,
 		// same events the jump does — which is the whole equivalence the
 		// tests stand on.
 		linear := func() error {
-			return scanEvents(f, seg.Name, 1, func(e telemetry.Event) error {
+			return scanEvents(f, seg, 1, func(e telemetry.Event) error {
 				if !withinArrival(e, from, to) {
 					return nil
 				}
@@ -1037,7 +1054,7 @@ func (s *Spool) each(seg Segment, fn func(telemetry.Event) error) error {
 		return err
 	}
 	defer f.Close()
-	return scanEvents(f, seg.Name, 1, fn)
+	return scanEvents(f, seg, 1, fn)
 }
 
 // eachFrom is each with a head start. When the segment is sealed, the file
@@ -1065,21 +1082,21 @@ func (s *Spool) eachFrom(seg Segment, from time.Time,
 	}
 	defer f.Close()
 	if from.IsZero() || !seg.Sealed() {
-		return scanEvents(f, seg.Name, 1, fn)
+		return scanEvents(f, seg, 1, fn)
 	}
 	if st, serr := f.Stat(); serr != nil || st.Size() != seg.Bytes {
 		// Grew or shrank behind the index's back. The sidecar's offsets
 		// describe the file the seal digested, not this one, so they are not
 		// trusted; the scan reads what is actually there, as the linear
 		// reader always did. What to make of it is Verify's to say.
-		return scanEvents(f, seg.Name, 1, fn)
+		return scanEvents(f, seg, 1, fn)
 	}
 	sc := s.sidecarOf(seg)
 	if sc == nil || !sc.sorted {
 		if sc != nil {
 			sc.close()
 		}
-		return scanEvents(f, seg.Name, 1, fn)
+		return scanEvents(f, seg, 1, fn)
 	}
 	defer sc.close()
 	off, at, ok := sc.firstAtOrAfter(from)
@@ -1094,7 +1111,7 @@ func (s *Spool) eachFrom(seg Segment, from time.Time,
 	// at is the entry the seek landed on; the lines before it are the ones
 	// skipped, so counting from at+1 keeps line numbers in errors the same
 	// ones a scan from the top would have printed.
-	return scanEvents(f, seg.Name, at+1, fn)
+	return scanEvents(f, seg, at+1, fn)
 }
 
 // missingSegment is the one error a reader must never soften: a store that
@@ -1106,14 +1123,25 @@ func missingSegment(name string) error {
 			"coverage it does not have", name)
 }
 
-// scanEvents reads whole JSONL lines out of an open segment, from wherever
+// scanEvents reads whole JSONL lines out of a segment's file, from wherever
 // it is positioned, calling fn for each. line is the number of the line at
 // that position, so errors name the same lines a scan from the top would.
-func scanEvents(f *os.File, name string, line int,
+//
+// A segment still being appended to may end in the part of a line the
+// writer has not finished: the writer ends every line with a newline, so a
+// tail with none is a line in progress, and is not read until it is whole.
+// A reader beside a writer must see the store as it stood a moment ago,
+// never fail on the moment itself. A sealed segment is read strictly: a
+// torn last line there is damage, and is reported.
+func scanEvents(f *os.File, seg Segment, line int,
 	fn func(telemetry.Event) error) error {
 
+	name := seg.Name
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64<<10), MaxLine)
+	if !seg.Sealed() {
+		sc.Split(wholeLines)
+	}
 	for ; sc.Scan(); line++ {
 		text := strings.TrimSpace(sc.Text())
 		if text == "" {
@@ -1128,6 +1156,15 @@ func scanEvents(f *os.File, name string, line int,
 		}
 	}
 	return sc.Err()
+}
+
+// wholeLines is bufio.ScanLines without the last line when it has no
+// newline yet.
+func wholeLines(data []byte, atEOF bool) (int, []byte, error) {
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		return i + 1, bytes.TrimSuffix(data[:i], []byte("\r")), nil
+	}
+	return 0, nil, nil
 }
 
 // Verify recomputes every sealed segment's digest and names what changed.

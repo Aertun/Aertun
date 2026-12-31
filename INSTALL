@@ -80,7 +80,7 @@ Checking the build
 
      make check
 
-That runs the whole test suite: one hundred packages, including several that
+That runs the whole test suite: one hundred and one packages, including several that
 walk this program's own source and fail when a command has no screen or no
 machine interface without a written reason, or declares no privilege.
 
@@ -100,4 +100,10 @@ Then open the link `init` printed, add a passkey, and follow Get started.
 Licence
 =======
 
-Apache License 2.0.  See LICENSE and NOTICE.
+GNU Affero General Public License, version 3 (AGPL-3.0-only).  Running
+Aertun asks nothing of you.  If you change it and let others use your copy
+over a network, offer them its source: build with
+
+  go build -ldflags "-X github.com/aertun/aertun/internal/admin.SourceURL=ADDRESS" ./cmd/aertun
+
+and the console's footer links to it.  See LICENSE and NOTICE.

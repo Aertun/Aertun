@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package proof turns a claim about security work into a signed record of
 // whether a program could confirm it.
@@ -351,7 +351,7 @@ func (s *Statement) validateEvidence() error {
 			return fmt.Errorf("an evidence proof carries its claims' outcomes and no other evidence")
 		}
 		return p.Citations.validate(s)
-	case PredicateRevocation:
+	case PredicateRevocation, PredicateRevocationV1:
 		if p.Revocation == nil || kinds != 1 {
 			return fmt.Errorf("a revocation proof carries revocation evidence and no other")
 		}

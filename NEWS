@@ -1,6 +1,208 @@
 Aertun NEWS
 ***********
 
+Version 0.2.2
+=============
+
+* Aertun is now licensed under the GNU Affero General Public License,
+  version 3 (AGPL-3.0-only).  Running it asks nothing of you, inside a
+  company or anywhere else.  Whoever changes it and gives the changed copy
+  out, or lets others use it over a network, offers those people its source;
+  the console's footer links to the source, and INSTALL says how to point it
+  at yours.  0.1.0, 0.2.0 and 0.2.1 were published under the Apache License
+  2.0 and stay available under it.  Icons, typeface and data by others keep
+  their own licences (NOTICE).
+
+* Security: built with Go 1.27.5, which fixes six vulnerabilities in Go's
+  own library that Aertun reaches, in its web server and outgoing
+  connections, its form uploads and its JSON reader: GO-2026-7037,
+  7038, 7039, 7049, 7051 and 7052.  Anybody who builds from source needs
+  Go 1.27.5 too.
+
+* Security: `aertun proof revocation` said "proven" of identities that had
+  not stopped.  Make again any proof you rely on that 0.2.0 or 0.2.1 made.
+  What an identity did is now recognised:
+  - under every session of an AWS role.  AWS names each use of a role anew,
+    and the proof matched names exactly, so a role that came back was taken
+    for a stranger.  Watch the role (`--identity
+    aws:arn:aws:iam::ACCOUNT:role/NAME`); one session on its own is refused
+    with the role to name instead, except one person's session of an IAM
+    Identity Center role, whose name is theirs every time;
+  - with the sessions and keys it had opened in the ninety days before it
+    was stopped, or as far back as the records here go, however many steps
+    on, matched by the id AWS gives each, and in the role it had switched to
+    in the console;
+  - under another name, when an IAM user, a GitHub account or a GitHub app
+    that writes checks is renamed, and whatever the case of the letters in
+    AWS, GitHub, Azure, Entra ID and Google Cloud.
+    Records stored by 0.2.1 do not carry the id a user keeps, or who had
+    switched to a role: where only those show the identity, name its new name
+    too;
+  - through somebody else's name: a workflow run it started again, and what a
+    GitHub app writes with a person's token;
+  - in every record up to the moment it is asked, not only to a day after the
+    period.  An identity known to have acted after the period a proof covers
+    is not proven stopped, whatever --until says.
+
+* Security: a revocation proof says "inconclusive", and what would settle it,
+  where it used to pass over what it could not tell:
+  - a record of one of the identity's own systems that could not be read or
+    kept since it was stopped, when it names the identity or cannot be asked
+    (below), and one from the ninety days before that names it and hands out
+    a credential;
+  - a call refused for want of a permission, unless whoever made it, the
+    identity or that same session, had been let do that same thing, to the
+    same thing in the same place, before: a key nobody disabled is refused
+    what it never could do as well.  A call
+    that failed for its own reasons, such as NoSuchBucketPolicy, was let in,
+    and counts as a use;
+  - a sign-in that failed, unless the log says it was because the account or
+    the session is stopped, which only Entra ID's is known to: a second
+    factor refused comes after a password that still works.  A wrong
+    password at AWS, Entra ID or Okta shows nothing of the identity, since
+    anybody can type a name;
+  - a credential it had made that no record of its use would name: a session
+    whose record has no key id, a role a person of IAM Identity Center had
+    been given, a password or a service credential set for another user, a
+    GitHub deploy key, a Google service account's key or token, a Kubernetes
+    service account's token.  One deleted before the period starts no longer
+    counts, nor one that has ended by itself, and neither does a password that
+    somebody else has reset twelve hours before it, by when every sign-in made
+    with it has ended;
+  - a key it had made for another user, or turned on again, that has worked
+    since it was stopped, if only to be refused something, and the same of
+    what was opened with a password it had set;
+  - a session it had opened, at work under a key nothing here saw being given
+    out, as one taken to the console is, and what was opened from there;
+  - a GitHub job started again when nothing says by whom;
+  - a role that was stopped and is still being given out;
+  - a session it had opened in another AWS account, unless that account's
+    log is collected here and kept arriving;
+  - a message GitHub says is about something earlier, or that carries the
+    words of an older one under a new delivery's name, and a run that another
+    one's end set off;
+  - a request Kubernetes recorded as it came in and not how it was answered,
+    and a sign-in at which Okta asked for more;
+  - a delivery a server had taken and not stored when it was killed.
+
+* Security: a revocation proof judges by itself each source its records tell
+  apart: each AWS account and region, each GitHub organization, each
+  repository whose webhook is its own, each Google Cloud project and each
+  Azure subscription.  Any event from another region passed for a silent one
+  still listening.  Records of Kubernetes, Okta, Entra ID and Google Workspace
+  are kept without the cluster or tenant they are from, so two of them
+  collected here count as one, and the proof says so.  Where a key or a session it had made was
+  at work has to have been listening too.  It covers only the time whose
+  records can have arrived, by how late each system delivers, or is running
+  now when that is later, and a log read from a file only to the file's last
+  record.  A sign-in to the AWS console is
+  recorded in the region that served the page, so one from before the stop is
+  named in the proof and that region's silence is not asked about.  An
+  identity nothing had seen act before it was stopped, named beside one that
+  was, is refused.  Deliveries given up on, a read that may have missed
+  records, and one that stopped at a limit with no whole one since, are
+  each a reason for "inconclusive".
+
+* A revocation proof has a second version, at
+  https://aertun.github.io/proof/revocation/v2.  It adds what the source
+  leaves out (CloudTrail does not record reading an object unless data events
+  are on, Kubernetes what is done in a shell that was already open, and
+  GitHub's webhooks not who cloned), what could not be
+  told, what was seen in the grace, where it only signed in, how far back what
+  it opened in AWS was looked for, or that it was not, who a record names when
+  that is not the identity itself, and a later use when one is known.  Proofs
+  of the first version still verify, by the rules they were signed under.
+  0.2.1 and before cannot read the second, and say so.
+
+* A record that a source's mapping cannot read is kept for ninety days, up to
+  a thousand for each source, with what the secret detector finds in it
+  masked, so that a revocation proof can ask whether it names the identity.
+  How many were not kept is counted, each with the time it came.
+
+* Security: what a feed is sent and cannot keep is counted.  The limit on
+  deliveries a minute was used up by anybody, signed or not, so a flood of
+  unsigned ones had the sender's own turned away with nothing said; for a
+  webhook and an Okta event hook it now counts only what is shown to come
+  from the sender.  (A shared signal and an audit stream are turned away
+  before they are checked, as before: their senders keep what was not taken
+  and send it again.)  One of a webhook's or of Okta's that breaks off before
+  it can be checked, which may be anybody's, is counted once a minute.  A
+  webhook of up to twenty-five megabytes is read, the most GitHub sends, where
+  one over a megabyte was refused.  A delivery is not taken for one already
+  seen because it has the same name, which GitHub does not sign, but for the
+  same words.
+
+* Security: a delivery that was answered as received, and was still in memory
+  when the server was killed, is on record.  0.2.1 recorded one lost to a
+  store that kept failing or to an orderly stop; one lost to a crash or a
+  power cut left no trace.  The next start now writes an inbound.dropped
+  record for the feed, and every such record names the system it came from,
+  so it still counts when the feed has been removed.
+
+* Fixed: a scheduled collection asked each time for what was newer than the
+  newest record it had, so a record that reached the tool's log late, behind
+  a newer one, was never asked for.  It now starts a source's known lateness
+  earlier (five minutes for Okta, ten for Entra ID, thirty for Google
+  Workspace), and what it already holds is not stored twice.  Present since
+  0.1.0.  OpenAI's audit log was asked for from the same moment at every read,
+  because the first one was written as a date where OpenAI counts seconds.
+
+* `aertun inbound add github NAME` reads what GitHub's webhooks send, on every
+  GitHub plan, and needs no mapping named.  The mapping it used to ask for,
+  github/audit, is the audit log's, which no webhook carries, so such a feed
+  stored nothing; one already added starts reading as it is.  Each event is
+  stored with who did it, on what, and nothing anybody wrote.  A finished
+  workflow is not taken for its author at work, a check is its app's, and a
+  run started by a timer is the act of whoever left it running.  An app's
+  login, such as triage[bot], can now be named in a proof.  The admin screen
+  no longer asks for GitHub's mapping, and both it and the terminal say
+  where on GitHub the address and secret go.  `--mapping` still takes one of
+  your own.
+
+* AWS's own services acting for themselves, workloads and people signing in
+  through another provider, and callers from another account, which
+  CloudTrail records without an ARN, are stored under the name it does give
+  rather than turned away.
+
+* Security: what the console refuses to somebody who has not shown who they
+  are is in the audit log.  An account locked after repeated failures, a
+  sign-in link that names nothing and a refused SAML sign-in were turned
+  away as they should be, and the log took no record of them, because they
+  name nobody; it is now written under where they came from.  Until the next
+  record was written, the log was also reported as one that could not be.
+
+* Security: an address is no longer written to the audit log with the
+  credentials it can hold.  A setting that is an address
+  (`siem.stream.url`, `ssf.transmit.receivers`, `admin.base_url`) is
+  written as its scheme and host alone.  In every other detail and resource
+  of every record, a user and password, a query and a fragment are each
+  written as "…", and the scheme, the host and the path stay.  Until now the
+  log refused a detail named like a secret and never looked at values, so
+  setting one of these, on the command line or the Settings screen, with a
+  token in the address wrote the token to the log, and so did a kill switch
+  whose notice to such an address failed.  Anybody who can read the log, and
+  any SIEM it is streamed to, could read them.  Records already written are
+  not changed, because the log cannot be edited without showing it: if an
+  address you gave one of these settings holds a secret, change that secret
+  where it was issued.  Present since 0.1.0.
+
+* Security: a search of the stored events could pass over records it had been
+  asked for, and say nothing.  The store noted when the first and the last
+  line of a file had arrived, and skipped the file by those two, although lines
+  are not always written in the order they arrived: a delivery waits for its
+  store, a long collection ends after a webhook that came during it, or a clock
+  is set back.  A scheduled detection run, a hunt, a report and a proof read
+  that way, in every version so far.  The earliest and the latest arrival are
+  noted now, and a file an earlier version kept is read whole whenever its day
+  is asked about.  Nothing stored was lost, and a hunt finds what was passed
+  over.
+
+* Fixed: a hunt, a detection or a report running while events were being
+  stored could read half of the line being written and fail.  A reader now
+  waits for a line to be whole; a segment that is finished is read as
+  strictly as before, so a torn line there is still reported as damage.
+
+
 Version 0.2.1
 =============
 

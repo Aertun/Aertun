@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Rashik Adhikari
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Aertun on Kubernetes: one replica, one volume, nothing else.
 #
@@ -71,7 +71,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: aertun
-          image: ghcr.io/aertun/aertun:0.2.1
+          image: ghcr.io/aertun/aertun:0.2.2
           imagePullPolicy: IfNotPresent
           args: ["--root", "/srv/store", "serve", "--addr", "0.0.0.0:8080"]
           ports:

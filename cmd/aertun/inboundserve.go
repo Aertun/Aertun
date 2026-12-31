@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -29,6 +29,7 @@ import (
 	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/automate"
 	"github.com/aertun/aertun/internal/collector"
+	"github.com/aertun/aertun/internal/deadletter"
 	"github.com/aertun/aertun/internal/detect"
 	"github.com/aertun/aertun/internal/fetch"
 	"github.com/aertun/aertun/internal/inbound"
@@ -244,8 +245,19 @@ type inboundServer struct {
 	failing int
 	signals []automate.Event
 	rate    map[string]*rateWindow
-	work    chan struct{}
-	dirty   bool
+	// large are the places for a body over smallBody, from its reading until
+	// its delivery is handled.
+	large chan struct{}
+	// waiting is how many deliveries of each feed were taken and are not
+	// yet stored or given up on, and marked the feeds the disk says it of,
+	// for the next start to read should this one be cut short.
+	waiting map[string]int
+	marked  map[string]bool
+	// broke is when a delivery that broke off was last kept count of, by
+	// feed.
+	broke map[string]time.Time
+	work  chan struct{}
+	dirty bool
 	// fresh is that events were stored since the rules last ran, by the
 	// worker or by a delivery that found the store free.
 	fresh bool
@@ -298,12 +310,67 @@ func (p pushed) records() int {
 	return len(p.docs)
 }
 
-// recordDropped says, in the audit log, that a delivery was given up on.
+// recordDropped says, in the audit log, that a delivery was given up on, and
+// of which system, which is not to be asked of the feed once it is removed.
 func (s *inboundServer) recordDropped(p pushed, why string) {
-	record(s.root, audit.Record{Action: "inbound.dropped", Resource: "/feeds/" + p.feed.Name,
+	s.recordLost(p.feed.Name, feedSource(p.feed), p.records(), p.tries, why)
+}
+
+func (s *inboundServer) recordLost(feed, source string, records, tries int, why string) {
+	record(s.root, audit.Record{Action: "inbound.dropped", Resource: "/feeds/" + feed,
 		Outcome: audit.Failure, Principal: automateBy, Kind: audit.KindService, Verified: true,
-		Detail: map[string]string{"feed": p.feed.Name, "records": fmt.Sprint(p.records()),
-			"tries": fmt.Sprint(p.tries), "why": why}})
+		Detail: map[string]string{"feed": feed, "source": source, "records": fmt.Sprint(records),
+			"tries": fmt.Sprint(tries), "why": why}})
+}
+
+// waitingDir holds a file for each feed that had deliveries taken and not
+// stored, naming the system they came from.
+func waitingDir(root string) string { return filepath.Join(inboundDir(root), "waiting") }
+
+// mark writes that a feed has deliveries waiting, before its sender is told
+// that they were received. A server that is killed says nothing on its way
+// out, and what it held in memory would otherwise be gone without a word.
+// Under s.mu, and only when a feed starts to wait.
+func (s *inboundServer) mark(f inbound.Feed) {
+	if s.waiting[f.Name] == 0 || s.marked[f.Name] {
+		return
+	}
+	err := os.MkdirAll(waitingDir(s.root), 0o700)
+	if err == nil {
+		err = atomicfile.Write(filepath.Join(waitingDir(s.root), f.Name), []byte(feedSource(f)), 0o600)
+	}
+	if err != nil {
+		s.statusOf(f.Name).Error = err.Error()
+		s.dirty = true
+		return
+	}
+	s.marked[f.Name] = true
+}
+
+// settled counts a delivery as stored or given up on. Under s.mu.
+func (s *inboundServer) settled(f inbound.Feed) {
+	if s.waiting[f.Name] > 0 {
+		s.waiting[f.Name]--
+	}
+	if s.waiting[f.Name] == 0 && s.marked[f.Name] && os.Remove(filepath.Join(waitingDir(s.root), f.Name)) == nil {
+		delete(s.marked, f.Name)
+	}
+}
+
+// cutShort records what the last server had taken and not stored when it
+// ended without a word.
+func (s *inboundServer) cutShort() {
+	left, _ := os.ReadDir(waitingDir(s.root))
+	for _, e := range left {
+		at := filepath.Join(waitingDir(s.root), e.Name())
+		source, err := os.ReadFile(at)
+		if err != nil || !inbound.ValidName(e.Name()) {
+			continue
+		}
+		s.recordLost(e.Name(), string(source), 1, 0,
+			"the server ended before one or more deliveries it had taken were stored")
+		_ = os.Remove(at)
+	}
 }
 
 type rateWindow struct {
@@ -324,7 +391,15 @@ func newInboundServer(root string) *inboundServer {
 	c.Purpose = "signals"
 	c.UserAgent = "aertun/1 (+shared signals receiver)"
 	s := &inboundServer{root: root, now: time.Now, keyClient: c, receivers: map[string]cachedReceiver{},
-		rate: map[string]*rateWindow{}, work: make(chan struct{}, 1)}
+		rate: map[string]*rateWindow{}, large: make(chan struct{}, 4), work: make(chan struct{}, 1),
+		waiting: map[string]int{}, marked: map[string]bool{}, broke: map[string]time.Time{}}
+	s.cutShort()
+	// From here what a feed is sent and cannot be read is kept.
+	if err := deadLetters(root).Begin(s.now()); err != nil {
+		record(root, audit.Record{Action: "inbound.store", Resource: "/feeds", Outcome: audit.Failure,
+			Principal: automateBy, Kind: audit.KindService, Verified: true,
+			Detail: map[string]string{"error": onOneLine("dead letters: " + err.Error())}})
+	}
 	if st, err := loadFeedStatus(root); err == nil {
 		s.status = st
 	} else {
@@ -350,6 +425,9 @@ func (s *inboundServer) run(ctx context.Context) {
 			s.mu.Unlock()
 			for _, p := range left {
 				s.recordDropped(p, "the server stopped before it could be stored")
+				s.mu.Lock()
+				s.settled(p.feed)
+				s.mu.Unlock()
 			}
 			s.sealPending(false)
 			s.flush()
@@ -438,6 +516,9 @@ func (s *inboundServer) drain(sp *spool.Spool) int {
 		stored += n
 		learned = learned || l
 		if !failed {
+			s.mu.Lock()
+			s.settled(p.feed)
+			s.mu.Unlock()
 			continue
 		}
 		// The sender was told it was received, so it is not dropped on a
@@ -453,6 +534,9 @@ func (s *inboundServer) drain(sp *spool.Spool) int {
 			continue
 		}
 		s.recordDropped(p, "its store failed for "+storeRetryFor.String())
+		s.mu.Lock()
+		s.settled(p.feed)
+		s.mu.Unlock()
 	}
 	s.mu.Lock()
 	s.queue = append(again, s.queue...)
@@ -534,6 +618,7 @@ func (s *inboundServer) store(sp *spool.Spool, p pushed, aliases map[string]alia
 	}
 	s.mu.Lock()
 	st.Stored += written
+	var refused []deadletter.Refused
 	if mapped != nil {
 		// What was written is remembered as seen, so a try again stores
 		// only the rest; what mapping found counts once, when all of it is
@@ -545,6 +630,7 @@ func (s *inboundServer) store(sp *spool.Spool, p pushed, aliases map[string]alia
 			if mapped.Field != "" {
 				st.Field = mapped.Field
 			}
+			refused = mapped.refused
 		}
 	}
 	if serr != nil {
@@ -566,6 +652,14 @@ func (s *inboundServer) store(sp *spool.Spool, p pushed, aliases map[string]alia
 	s.signals = append(s.signals, sigs...)
 	s.dirty = true
 	s.mu.Unlock()
+	if len(refused) > 0 {
+		if src, err := s.mapping(p.feed); err == nil {
+			if err := deadLetters(s.root).Add(src.Issuer+"/"+src.Stream, refused, p.at); err != nil {
+				s.recordLost(p.feed.Name, src.Issuer+"/"+src.Stream, len(refused), p.tries,
+					onOneLine("records that could not be read could not be kept either: "+err.Error()))
+			}
+		}
+	}
 	// Tried again only when some of its events were not written. A seal or
 	// an index save that failed after they were is reported: trying the
 	// delivery again would store a shared signal's event and raise its
@@ -666,6 +760,17 @@ func (s *inboundServer) seal(f inbound.Feed, digests []string) error {
 }
 
 // mapping is the source mapping a feed's records go through.
+// readsDelivery reports whether a GitHub feed's mapping reads what this
+// program makes of a delivery, rather than the body as GitHub sent it, which
+// is what one of the operator's own reads, whatever they called it.
+func (s *inboundServer) readsDelivery(f inbound.Feed) bool {
+	if f.Mapping == "github/audit" {
+		return true
+	}
+	src, err := s.mapping(f)
+	return f.Mapping == githubSource && err == nil && src.Time == "arrived"
+}
+
 func (s *inboundServer) mapping(f inbound.Feed) (source.Source, error) {
 	name := f.Mapping
 	if f.Kind == inbound.Okta {
@@ -734,6 +839,7 @@ func (s *inboundServer) accept(p pushed) error {
 		return errors.New("busy")
 	}
 	s.queue = append(s.queue, p)
+	s.waiting[p.feed.Name]++
 	st := s.statusOf(p.feed.Name)
 	st.Deliveries++
 	st.LastAt = p.at
@@ -748,12 +854,17 @@ func (s *inboundServer) accept(p pushed) error {
 	failing := s.failing > 0
 	s.mu.Unlock()
 	if !failing && spoolMu.TryLock() {
-		_ = useSpool(s.root, func(sp *spool.Spool) error {
-			s.drain(sp)
-			return nil
-		})
-		spoolMu.Unlock()
+		func() {
+			defer spoolMu.Unlock()
+			_ = useSpool(s.root, func(sp *spool.Spool) error {
+				s.drain(sp)
+				return nil
+			})
+		}()
 	}
+	s.mu.Lock()
+	s.mark(p.feed)
+	s.mu.Unlock()
 	s.poke()
 	return nil
 }
@@ -775,25 +886,33 @@ func (s *inboundServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if f.Off {
-		http.Error(w, "this feed is switched off", http.StatusServiceUnavailable)
-		return
-	}
-	if !s.allow(name) {
-		w.Header().Set("Retry-After", "60")
-		http.Error(w, "too many deliveries", http.StatusTooManyRequests)
-		return
-	}
-	limit := int64(1 << 20)
+	limit := int64(smallBody)
 	switch f.Kind {
 	case inbound.SSF:
 		limit = ssf.MaxToken
 	case inbound.AuditStream:
 		limit = streamBodyLimit
+	case inbound.Webhook, inbound.GitHub:
+		limit = webhookBodyLimit
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	// Their senders keep what was not taken and send it again, so nothing
+	// is lost by turning them away before anything is read. A webhook's
+	// sender does not, so what it sent is read and checked first, and one
+	// turned away is counted (turnedAway).
+	if f.Kind == inbound.SSF || f.Kind == inbound.AuditStream {
+		if code, why := s.closed(f); code != 0 {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, why, code)
+			return
+		}
+	}
+	body, done, code, err := s.body(w, r, limit)
+	defer done()
 	if err != nil {
-		http.Error(w, "the body is too large", http.StatusRequestEntityTooLarge)
+		if f.Kind == inbound.Webhook || f.Kind == inbound.GitHub || f.Kind == inbound.Okta {
+			s.brokeOff(f, err.Error()+", before it could be checked who sent it")
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	switch f.Kind {
@@ -808,6 +927,114 @@ func (s *inboundServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+const (
+	// smallBody is what any delivery may be without waiting for a place.
+	smallBody = 1 << 20
+	// webhookBodyLimit is the largest webhook taken: GitHub sends nothing
+	// over twenty-five megabytes, and a push of many commits is one of the
+	// deliveries that most needs reading.
+	webhookBodyLimit = 25 << 20
+	// largeWait is how long a large body waits for a place. GitHub gives up
+	// after ten seconds.
+	largeWait = 8 * time.Second
+	// largeRead is how long one that has a place may take to arrive, so
+	// that nobody holds a place by sending slowly.
+	largeRead = 10 * time.Second
+)
+
+// body reads what was sent. One over smallBody waits for one of a few
+// places, so that many at once cannot fill the memory before any of them
+// has shown who it is from. done gives the place back, once the delivery is
+// handled.
+func (s *inboundServer) body(w http.ResponseWriter, r *http.Request, limit int64) (sent []byte, done func(), code int, err error) {
+	done = func() {}
+	in := http.MaxBytesReader(w, r.Body, limit)
+	small, err := io.ReadAll(io.LimitReader(in, smallBody+1))
+	if err == nil && len(small) > smallBody {
+		wait := time.NewTimer(largeWait)
+		defer wait.Stop()
+		select {
+		case s.large <- struct{}{}:
+			done = func() { <-s.large }
+		case <-wait.C:
+			return nil, done, http.StatusServiceUnavailable, errors.New("too many large deliveries at once")
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(largeRead))
+		var rest []byte
+		rest, err = io.ReadAll(in)
+		small = append(small, rest...)
+	}
+	var over *http.MaxBytesError
+	switch {
+	case errors.As(err, &over):
+		return nil, done, http.StatusRequestEntityTooLarge, errors.New("the body is too large")
+	case err != nil:
+		return nil, done, http.StatusBadRequest, errors.New("the body did not arrive whole")
+	}
+	return small, done, 0, nil
+}
+
+// closed is why a feed takes nothing now, zero when it does.
+func (s *inboundServer) closed(f inbound.Feed) (int, string) {
+	switch {
+	case f.Off:
+		return http.StatusServiceUnavailable, "this feed is switched off"
+	case !s.allow(f.Name):
+		return http.StatusTooManyRequests, "too many deliveries"
+	}
+	return 0, ""
+}
+
+// turnedAway answers a delivery that showed who it is from to a feed that
+// takes nothing now, and counts it. It is asked after the check, because the
+// count of deliveries is a limit on the sender: counted before it, anybody
+// could use the minute up with unsigned ones and have the sender's own
+// turned away.
+func (s *inboundServer) turnedAway(w http.ResponseWriter, f inbound.Feed) bool {
+	code, why := s.closed(f)
+	if code == 0 {
+		return false
+	}
+	s.notKept(f, why)
+	w.Header().Set("Retry-After", "60")
+	http.Error(w, why, code)
+	return true
+}
+
+// notKept counts a delivery that came from a feed's sender, or may have, and
+// was not stored. A sender that does not try again leaves nothing else of
+// it, and a proof that an identity did nothing has to know there was
+// something nobody read.
+func (s *inboundServer) notKept(f inbound.Feed, why string) {
+	s.refused(f.Name, why)
+	src, err := s.mapping(f)
+	if err == nil {
+		err = deadLetters(s.root).Add(src.Issuer+"/"+src.Stream, []deadletter.Refused{{}}, s.now())
+	}
+	if err != nil {
+		s.recordDropped(pushed{feed: f, docs: []any{nil}}, onOneLine(why+"; "+err.Error()))
+	}
+}
+
+// brokeOff counts a delivery that ended before it could be checked. It may
+// have been the sender's, so it is kept count of, and may have been
+// anybody's, so once a minute at most: a stranger does not choose how much
+// is written here.
+func (s *inboundServer) brokeOff(f inbound.Feed, why string) {
+	now := s.now()
+	s.mu.Lock()
+	again := now.Sub(s.broke[f.Name]) < time.Minute
+	if !again {
+		s.broke[f.Name] = now
+	}
+	s.mu.Unlock()
+	if again {
+		s.refused(f.Name, why)
+		return
+	}
+	s.notKept(f, why)
 }
 
 func (s *inboundServer) okta(w http.ResponseWriter, r *http.Request, f inbound.Feed, body []byte) {
@@ -826,9 +1053,12 @@ func (s *inboundServer) okta(w http.ResponseWriter, r *http.Request, f inbound.F
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
 	case http.MethodPost:
+		if s.turnedAway(w, f) {
+			return
+		}
 		d, err := inbound.ParseOkta(body)
 		if err != nil {
-			s.refused(f.Name, err.Error())
+			s.notKept(f, err.Error())
 			http.Error(w, "not an event hook delivery", http.StatusBadRequest)
 			return
 		}
@@ -844,6 +1074,7 @@ func (s *inboundServer) okta(w http.ResponseWriter, r *http.Request, f inbound.F
 			if d.EventID != "" {
 				s.seen.Forget(f.Name + ":" + d.EventID)
 			}
+			s.notKept(f, "too many deliveries wait for the store")
 			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
 		}
@@ -865,12 +1096,18 @@ func (s *inboundServer) webhook(w http.ResponseWriter, r *http.Request, f inboun
 	secrets, err := loadSecrets(s.root)
 	secret := secrets[f.Secret]
 	if err != nil || secret == "" {
+		s.notKept(f, "this feed has no secret to check against")
 		http.Error(w, "this feed has no secret to check against", http.StatusServiceUnavailable)
 		return
 	}
 	var id string
 	if f.Kind == inbound.GitHub {
-		id, err = inbound.VerifyGitHub(r.Header, body, secret)
+		if id, err = inbound.VerifyGitHub(r.Header, body, secret); err == nil {
+			// What is signed is the body and not the delivery's name, so
+			// another body under a name already seen is another delivery.
+			sum := sha256.Sum256(body)
+			id += " " + hex.EncodeToString(sum[:])
+		}
 	} else {
 		id, err = inbound.VerifyStandard(r.Header, body, secret, s.now())
 	}
@@ -879,19 +1116,35 @@ func (s *inboundServer) webhook(w http.ResponseWriter, r *http.Request, f inboun
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if s.turnedAway(w, f) {
+		return
+	}
 	if !s.seen.First(f.Name+":"+id, s.now()) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	docs, err := inbound.Records(body)
+	at := s.now().UTC()
+	var docs []any
+	if f.Kind == inbound.GitHub && s.readsDelivery(f) {
+		// A feed added when github/audit was the mapping to name has read
+		// nothing since: the audit log is not what a webhook delivers.
+		f.Mapping = githubSource
+		var rec map[string]any
+		if rec, err = inbound.GitHubRecord(r.Header, body, at); err == nil {
+			docs = []any{rec}
+		}
+	} else {
+		docs, err = inbound.Records(body)
+	}
 	if err != nil {
 		s.seen.Forget(f.Name + ":" + id)
-		s.refused(f.Name, err.Error())
+		s.notKept(f, err.Error())
 		http.Error(w, "the body is not JSON records", http.StatusBadRequest)
 		return
 	}
-	if err := s.accept(pushed{feed: f, docs: docs, at: s.now().UTC()}); err != nil {
+	if err := s.accept(pushed{feed: f, docs: docs, at: at}); err != nil {
 		s.seen.Forget(f.Name + ":" + id)
+		s.notKept(f, "too many deliveries wait for the store")
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
@@ -910,6 +1163,9 @@ func (s *inboundServer) bearerWebhook(w http.ResponseWriter, r *http.Request, f 
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if s.turnedAway(w, f) {
+		return
+	}
 	sum := sha256.Sum256(body)
 	id := f.Name + ":" + hex.EncodeToString(sum[:])
 	if !s.seen.First(id, s.now()) {
@@ -919,12 +1175,13 @@ func (s *inboundServer) bearerWebhook(w http.ResponseWriter, r *http.Request, f 
 	docs, err := inbound.RecordLines(body)
 	if err != nil {
 		s.seen.Forget(id)
-		s.refused(f.Name, err.Error())
+		s.notKept(f, err.Error())
 		http.Error(w, "the body is not JSON records", http.StatusBadRequest)
 		return
 	}
 	if err := s.accept(pushed{feed: f, docs: docs, at: s.now().UTC()}); err != nil {
 		s.seen.Forget(id)
+		s.notKept(f, "too many deliveries wait for the store")
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}

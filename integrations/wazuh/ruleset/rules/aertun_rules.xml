@@ -2,7 +2,7 @@
   -  Aertun audit log rules
   -  ID range: 998000 - 998099
   -  SPDX-FileCopyrightText: 2026 Rashik Adhikari
-  -  SPDX-License-Identifier: Apache-2.0
+  -  SPDX-License-Identifier: AGPL-3.0-only
   -
   -  Aertun's audit log is one JSON object a line, hash-chained. A Wazuh agent
   -  tails it with <log_format>json</log_format>; these rules raise what a

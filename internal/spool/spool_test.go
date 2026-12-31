@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package spool
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/aertun/aertun/internal/atomicfile"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -1535,5 +1537,104 @@ func TestABatchRollsWhenItsSegmentIsFull(t *testing.T) {
 	}
 	if got := strings.Join(messages(t, dir, time.Time{}), ","); got != "one,two,three" {
 		t.Errorf("read back %s", got)
+	}
+}
+
+// Arrivals are not always stored in the order they came: a delivery waits for
+// its store, or the clock ran ahead and was set back. A window answers with
+// every one that arrived in it, whatever was written first or last, also
+// from a store kept by a version that remembered only those two.
+func TestAWindowMissesNothingWrittenOutOfOrder(t *testing.T) {
+	c := &clock{at: base}
+	s, dir := openAt(t, c, Options{})
+	ahead := func(d time.Duration, m string) telemetry.Event { return event(base.Add(d), base.Add(d), m) }
+	if _, err := s.AppendBatch([]telemetry.Event{ahead(3*time.Hour, "ahead"), ahead(time.Hour, "now"), ahead(2*time.Hour, "later"),
+		ahead(30*time.Minute, "waited")}); err != nil {
+		t.Fatal(err)
+	}
+	look := func(s *Spool, when string) {
+		t.Helper()
+		for _, w := range []struct {
+			from, to time.Duration
+			want     string
+		}{
+			{0, 90 * time.Minute, "now waited"}, {45 * time.Minute, 90 * time.Minute, "now"},
+			{100 * time.Minute, 5 * time.Hour, "ahead later"}, {4 * time.Hour, 5 * time.Hour, ""},
+		} {
+			from, to := base.Add(w.from), base.Add(w.to)
+			var ranged, equal, scanned []string
+			if err := s.Range(from, to, func(e telemetry.Event) error { ranged = append(ranged, e.Message); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RangeWhereEqual(from, to, "source", "okta/system", nil, func(e telemetry.Event) error { equal = append(equal, e.Message); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Scan(from, to, func(r *Row) error {
+				e, err := r.Event()
+				scanned = append(scanned, e.Message)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for how, got := range map[string][]string{"Range": ranged, "RangeWhereEqual": equal, "Scan": scanned} {
+				sort.Strings(got)
+				if strings.Join(got, " ") != w.want {
+					t.Errorf("%s, %s from %s to %s: %q, want %q", when, how, w.from, w.to, got, w.want)
+				}
+			}
+		}
+	}
+	look(s, "open")
+	if err := s.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	look(s, "sealed")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// As 0.2.1 would have kept it: the first line written and the last.
+	at := filepath.Join(dir, "index.json")
+	raw, err := os.ReadFile(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old map[string]any
+	if err := json.Unmarshal(raw, &old); err != nil {
+		t.Fatal(err)
+	}
+	seg := old["segments"].([]any)[0].(map[string]any)
+	if seg["spanned"] != true || seg["first"] != base.Add(30*time.Minute).Format(time.RFC3339Nano) || seg["last"] != base.Add(3*time.Hour).Format(time.RFC3339Nano) {
+		t.Errorf("the segment is said to span %v to %v", seg["first"], seg["last"])
+	}
+	delete(seg, "spanned")
+	seg["first"], seg["last"] = base.Add(3*time.Hour).Format(time.RFC3339Nano), base.Add(30*time.Minute).Format(time.RFC3339Nano)
+	if raw, err = json.Marshal(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir, Options{Now: c.now}); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	look(s, "kept by 0.2.1")
+}
+
+// A clock that ran ahead and was set back does not close a window over
+// records that are still on their way.
+func TestAClockThatRanAheadClosesNoWindowEarly(t *testing.T) {
+	c := &clock{at: base.Add(30 * time.Minute)}
+	s, _ := openAt(t, c, Options{})
+	defer s.Close()
+	if _, err := s.Append(event(c.at.Add(-10*time.Minute), c.at, "while ahead")); err != nil {
+		t.Fatal(err)
+	}
+	c.at = base.Add(time.Minute)
+	if _, err := s.Append(event(c.at.Add(-10*time.Minute), c.at, "set back")); err != nil {
+		t.Fatal(err)
+	}
+	if w := s.Watermark(); w.After(c.at.Add(-10 * time.Minute)) {
+		t.Errorf("at %s, with records ten minutes late, all is said to be here up to %s", c.at, w)
 	}
 }

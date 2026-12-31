@@ -56,15 +56,21 @@ must not disappear with them.
   including moving it and appointing themselves. No permission required, and
   this paragraph is the permission.
 - If there are no maintainers left at all, anybody may fork and claim
-  continuity. The Apache License's grant is perpetual and irrevocable, so the
+  continuity. The AGPL's grant cannot be taken back, so the
   code stays available; this paragraph says you also have the project's
   blessing to carry the name forward, provided you say honestly that it
   changed hands.
 
 ## The licence
 
-Aertun is licensed under the [Apache License 2.0](LICENSE). Contributions are
-taken under the same licence with a [DCO](https://developercertificate.org/)
+Aertun is licensed under the [GNU Affero General Public License, version
+3](LICENSE) (`AGPL-3.0-only`), since 0.2.2. Anybody may run it, for any purpose
+and at no cost, and change it for their own use. Whoever gives out a changed
+copy, or lets others use one over a network, gives those people its source
+under the same licence. Releases up to 0.2.1 were given under the Apache
+License 2.0 and stay available under it.
+
+Contributions are taken under the same licence with a [DCO](https://developercertificate.org/)
 sign-off. Copyright stays with each contributor; there is no contributor
 licence agreement and no assignment.
 

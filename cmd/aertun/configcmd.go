@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -240,7 +240,7 @@ func configSet(root string, args []string) error {
 	// approvers than now: it waits for a second administrator, who applies
 	// it on approving.
 	if second, why := dual.SettingNeedsSecond(mustConfig(root), key, value); second {
-		apply, err := proposeSecond(root, caller, dual.Setting, fmt.Sprintf("set %s to %s: %s", key, value, why),
+		apply, err := proposeSecond(root, caller, dual.Setting, fmt.Sprintf("set %s to %s: %s", key, config.ForLog(key, value), why),
 			dual.SettingChange{Key: key, Value: value, Reason: reason}, reason, "--accept-risk")
 		if err != nil || !apply {
 			return err
@@ -250,7 +250,7 @@ func configSet(root string, args []string) error {
 		return err
 	}
 
-	detail := map[string]string{"setting": key, "from": before, "to": value}
+	detail := map[string]string{"setting": key, "from": config.ForLog(key, before), "to": config.ForLog(key, value)}
 	outcome := audit.Success
 	if reason != "" {
 		detail["accepted_risk"] = reason
@@ -297,8 +297,8 @@ func configUnset(root string, args []string) error {
 		return err
 	}
 	record(root, caller.auditRecord("config.unset", "/", audit.Success,
-		map[string]string{"setting": args[0], "from": before,
-			"to": c.Raw(args[0])}))
+		map[string]string{"setting": args[0], "from": config.ForLog(args[0], before),
+			"to": config.ForLog(args[0], c.Raw(args[0]))}))
 	w.Human("%s is back to its default, %s\n", args[0], c.Raw(args[0]))
 	return nil
 }
