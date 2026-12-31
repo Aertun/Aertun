@@ -624,7 +624,7 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 		case s.Complete:
 			watched++
 			parts = append(parts, fmt.Sprintf("%s saw it act %d time(s) before and records every "+
-				"act through this program", s.Source, s.Before))
+				"call through its agent interface", s.Source, s.Before))
 		default:
 			watched++
 			saw := fmt.Sprintf("saw it act %d time(s) before", s.Before)
