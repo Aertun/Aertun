@@ -36,8 +36,8 @@ func Session(id string) bool {
 }
 
 // key is what an identity is found by. AWS does not tell the names in an
-// account apart by case, nor GitHub its logins, so a stop declared in one
-// spelling holds for all of them.
+// account apart by case, nor GitHub its logins, nor Microsoft and Google
+// their addresses, so a stop declared in one spelling holds for all of them.
 func key(id string) string {
 	if _, _, _, session, ok := awsRole(id); ok && !session {
 		id = Principal(id)
@@ -46,7 +46,8 @@ func key(id string) string {
 }
 
 func fold(id string) string {
-	if strings.HasPrefix(id, awsPrefix) || strings.HasPrefix(id, "github:") {
+	switch issuer, _, _ := strings.Cut(id, ":"); issuer {
+	case "aws", "github", "azure", "entra", "gcp", "workspace":
 		return strings.ToLower(id)
 	}
 	return id

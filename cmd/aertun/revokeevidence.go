@@ -147,9 +147,10 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 		return nil, err
 	}
 	defer sp.Close()
-	// To now, and not to a day after the period: a record that came later
-	// still is still a record.
-	from, to := win.Revoked.Add(-win.Lookback), now.Add(time.Second)
+	// To the end of the store, and not to a day after the period, or to now: a
+	// record that came later still is still a record, and one stored while
+	// this computer's clock ran ahead is here as well.
+	from, to := win.Revoked.Add(-win.Lookback), time.Time{}
 	wa := revoke.New(win, watched)
 	if err := g.follow(sp, win.Revoked.Add(-proof.RevocationOpenedSince), to, wa); err != nil {
 		return nil, err
@@ -1477,19 +1478,36 @@ func mappings(root string) (map[string]source.Source, error) {
 
 // place is the source whose silence an event breaks. AWS keeps a record for
 // each account and region, and GitHub sends each organisation's messages, or
-// each repository's when the webhook is a repository's own, on their own, and
-// each can stop arriving alone, so an event from one says nothing about
-// another.
+// each repository's when the webhook is a repository's own, on their own.
+// Google Cloud keeps one for each project, folder or organization, and Azure
+// for each subscription. Each can stop arriving alone, so an event from one
+// says nothing about another. Where a record does not say, its LeavesOut does.
 func place(e telemetry.Event) string {
-	if e.Source == githubSource || e.Source == "github/audit" {
-		of := cmp.Or(e.Raw["hook_repo"], e.Raw["account"], e.Raw["org"], e.Raw["business"])
-		if of == "" {
-			return e.Source
+	of := ""
+	switch e.Source {
+	case githubSource, "github/audit":
+		of = cmp.Or(e.Raw["hook_repo"], e.Raw["account"], e.Raw["org"], e.Raw["business"])
+	case "gcp/audit":
+		of, _, _ = strings.Cut(e.Raw["logName"], "/logs/")
+		of = strings.TrimPrefix(of, "projects/")
+	case "azure/activity":
+		if of = e.Raw["subscriptionId"]; of == "" {
+			if at := strings.Split(strings.ToLower(e.Target.Value), "/"); len(at) > 2 && at[1] == "subscriptions" {
+				of = at[2]
+			}
 		}
+	}
+	if of != "" {
 		at := e.Source + "/" + strings.ToLower(of)
-		if len(at) > 64 {
+		if !proof.ValidSource(at) {
 			sum := sha256.Sum256([]byte(at))
-			at = at[:47] + "-" + hex.EncodeToString(sum[:8])
+			at = strings.Map(func(r rune) rune {
+				if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("._/-", r) {
+					return r
+				}
+				return '-'
+			}, at)
+			at = at[:min(len(at), 47)] + "-" + hex.EncodeToString(sum[:8])
 		}
 		return at
 	}

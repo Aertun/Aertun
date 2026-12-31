@@ -111,13 +111,17 @@ the verdict is refuted, and only proven passes
 (Two checks that passed and the longer lines are left out here.) The answer is
 "proven" only when nothing acted as it **and** every system that had seen it at
 work was still being heard the whole time, so silence means it stopped and not
-that nobody was listening. What the records here leave open — a log that went
+that nobody was listening. (Each AWS region, GitHub organization, Google Cloud
+project and Azure subscription is held to that by itself. Records of Kubernetes
+and of sign-in systems do not say which cluster or tenant they are from, so two
+of those count as one.) What the records here leave open — a log that went
 quiet, a record nobody could read, a session into an account that is not
 collected — makes it "inconclusive", and the answer says which. It says too what
-each log never records, such as reads of the data itself, so that nobody takes
-the proof for more than it is. The program is held to a bench of more than a
-hundred and fifty stops whose truth is known, each asked three times with the
-records in another order; one wrong "proven" fails the build.
+each log never records, such as reads of the data itself or what is typed in a
+shell that was already open, so that nobody takes the proof for more than it is.
+The program is held to a bench of more than a hundred and fifty stops whose
+truth is known, each asked three times with the records in another order; one
+wrong "proven" fails the build.
 
 It works on what you already have: an agent disabled with Aertun's own kill
 switch, or any identity in AWS (CloudTrail), GitHub (its webhooks, on every

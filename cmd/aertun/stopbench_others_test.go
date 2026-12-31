@@ -50,10 +50,25 @@ func (b *stopBench) person(at time.Time, name string) {
 		"onBehalfOf": map[string]any{"userId": personGUID}, "credentialId": "k"}))
 }
 
-func (b *stopBench) gcp(at time.Time, who, method, resource string, answer map[string]any) {
-	b.tell("gcp/audit", at.Add(time.Minute), map[string]any{"insertId": fmt.Sprint(b.rng.Uint64()), "timestamp": at.UTC().Format(time.RFC3339),
+// loggedIn says whose log a Google Cloud record is in.
+func loggedIn(where string) func(map[string]any) {
+	return func(r map[string]any) { r["logName"] = where + "/logs/cloudaudit.googleapis.com%2Factivity" }
+}
+
+func (b *stopBench) azure(at time.Time, who, subscription string) {
+	b.tell("azure/activity", at.Add(5*time.Minute), map[string]any{"eventTimestamp": at.UTC().Format(time.RFC3339), "caller": who,
+		"eventDataId": fmt.Sprint(b.rng.Uint64()), "resourceId": "/subscriptions/" + subscription + "/resourceGroups/a", "subscriptionId": subscription,
+		"operationName": map[string]any{"localizedValue": "Update", "value": "write"}, "status": map[string]any{"value": "Succeeded"}})
+}
+
+func (b *stopBench) gcp(at time.Time, who, method, resource string, answer map[string]any, change ...func(map[string]any)) {
+	r := map[string]any{"insertId": fmt.Sprint(b.rng.Uint64()), "timestamp": at.UTC().Format(time.RFC3339),
 		"protoPayload": map[string]any{"methodName": method, "serviceName": "iam.googleapis.com", "resourceName": resource,
-			"authenticationInfo": map[string]any{"principalEmail": who}, "response": answer}})
+			"authenticationInfo": map[string]any{"principalEmail": who}, "response": answer}}
+	for _, c := range change {
+		c(r)
+	}
+	b.tell("gcp/audit", at.Add(time.Minute), r)
 }
 
 func (b *stopBench) busyGCP() {
@@ -258,6 +273,14 @@ var stopsByOthers = []stop{
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
 		b.aws(b.revoked.Add(2*time.Minute), userARN, "AKIAONE", in("eu-west-1"), failed("AccessDenied"))
 	}},
+	{"at work again, stored while the clock here ran ahead", []string{benchUser}, no, func(b *stopBench) {
+		b.busy(b.now)
+		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
+		again := b.aws(b.revoked.Add(2*time.Hour), userARN, "AKIAONE")
+		told := b.docs["aws/cloudtrail"]
+		b.docs["aws/cloudtrail"] = told[:len(told)-1]
+		b.tell("aws/cloudtrail", b.now.Add(3*time.Hour), again)
+	}},
 	{"a backlog still coming in", []string{benchUser}, unsure, func(b *stopBench) {
 		b.revoked = b.now.Add(-150 * time.Minute)
 		b.busy(b.revoked.Add(70 * time.Minute))
@@ -377,6 +400,44 @@ var stopsByOthers = []stop{
 		b.busyAuditLog()
 		b.auditLog(b.revoked.Add(-time.Hour), "triage-bot", "git.push", map[string]any{"actor_id": 4242424})
 		b.auditLog(b.revoked.Add(2*time.Hour), "build-7", "git.push", map[string]any{"actor_id": 4242424})
+	}},
+
+	// A project, or a subscription, keeps a log of its own.
+	{"the project it worked in silent, another busy", []string{"gcp:dana@acme.example"}, unsure, func(b *stopBench) {
+		b.every(func(at time.Time) {
+			b.gcp(at, "o@acme.example", "storage.buckets.list", "projects/busy", nil, loggedIn("projects/busy"))
+			if at.Before(b.revoked) {
+				b.gcp(at, "o@acme.example", "storage.buckets.list", "projects/prod", nil, loggedIn("projects/prod"))
+			}
+		})
+		b.gcp(b.revoked.Add(-time.Hour), "dana@acme.example", "storage.buckets.list", "projects/prod", nil, loggedIn("projects/prod"))
+	}},
+	{"the project it worked in heard, another silent", []string{"gcp:dana@acme.example"}, yes, func(b *stopBench) {
+		b.every(func(at time.Time) {
+			b.gcp(at, "o@acme.example", "storage.buckets.list", "projects/prod", nil, loggedIn("example.com:prod"))
+			if at.Before(b.revoked) {
+				b.gcp(at, "o@acme.example", "storage.buckets.list", "projects/quiet", nil, loggedIn("projects/quiet"))
+			}
+		})
+		b.gcp(b.revoked.Add(-time.Hour), "dana@acme.example", "storage.buckets.list", "projects/prod", nil, loggedIn("example.com:prod"))
+	}},
+	{"the subscription it worked in silent, another busy", []string{"azure:dana@acme.example"}, unsure, func(b *stopBench) {
+		b.every(func(at time.Time) {
+			b.azure(at, "o@acme.example", "11111111-1111-1111-1111-111111111111")
+			if at.Before(b.revoked) {
+				b.azure(at, "o@acme.example", "22222222-2222-2222-2222-222222222222")
+			}
+		})
+		b.azure(b.revoked.Add(-time.Hour), "dana@acme.example", "22222222-2222-2222-2222-222222222222")
+	}},
+	{"an address in another case, Google Cloud", []string{"gcp:dana@acme.example"}, no, func(b *stopBench) {
+		b.busyGCP()
+		b.gcp(b.revoked.Add(2*time.Hour), "Dana@Acme.example", "storage.buckets.list", "projects/p", nil)
+	}},
+	{"an address in another case, Azure", []string{"azure:Dana@acme.example"}, no, func(b *stopBench) {
+		b.every(func(at time.Time) { b.azure(at, "o@acme.example", "11111111-1111-1111-1111-111111111111") })
+		b.azure(b.revoked.Add(-time.Hour), "dana@acme.example", "11111111-1111-1111-1111-111111111111")
+		b.azure(b.revoked.Add(2*time.Hour), "DANA@acme.example", "11111111-1111-1111-1111-111111111111")
 	}},
 
 	// Google Cloud and Kubernetes hand out credentials in others' names.

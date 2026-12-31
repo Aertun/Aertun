@@ -27,11 +27,17 @@ func TestWhoAGitHubDeliverySaysActed(t *testing.T) {
 		{"check_run", `{"action":"rerequested","check_run":{"app":{"slug":"triage"}}` + from, "Dana", ""},
 		{"deployment_status", `{"action":"created","deployment_status":{},"workflow_run":null` + from, "Dana", ""},
 		{"deployment_status", `{"action":"created","deployment_status":{},"workflow_run":{"event":"push"}` + from, "", "Dana"},
+		{"deployment", `{"action":"created","deployment":{},"workflow_run":null` + from, "Dana", ""},
+		{"deployment", `{"action":"created","deployment":{},"workflow_run":{"event":"push"}` + from, "", "Dana"},
+		{"deployment_review", `{"action":"requested","reviewers":[],"workflow_run":{"event":"push"}` + from, "", "Dana"},
+		{"deployment_review", `{"action":"approved","reviewers":[],"workflow_run":{"event":"push"}` + from, "Dana", ""},
 		{"security_advisory", `{"action":"published"}`, "", ""},
 		// A header changed on the way: what was signed is not a job.
 		{"workflow_job", `{"ref":"refs/heads/main"` + from, "Dana", ""},
 		{"check_suite", `{"ref":"refs/heads/main"` + from, "Dana", ""},
 		{"page_build", `{"ref":"refs/heads/main"` + from, "Dana", ""},
+		{"deployment", `{"ref":"refs/heads/main"` + from, "Dana", ""},
+		{"deployment_review", `{"action":"requested","workflow_run":{"event":"push"}` + from, "Dana", ""},
 		{"deployment_status", `{"ref":"refs/heads/main"` + from, "Dana", ""},
 		{"workflow_run", `{"ref":"refs/heads/main"` + from, "Dana", ""},
 		// A run started again is whoever asked's, to its end.

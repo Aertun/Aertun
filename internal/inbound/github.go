@@ -61,6 +61,8 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		CheckSuite   *any   `json:"check_suite"`
 		Build        *any   `json:"build"`
 		Deployment   *any   `json:"deployment_status"`
+		Deployed     *any   `json:"deployment"`
+		Reviewers    *any   `json:"reviewers"`
 		WorkflowJob  *struct {
 			RunID   json.Number `json:"run_id"`
 			Attempt int         `json:"run_attempt"`
@@ -170,8 +172,13 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		}
 	case "page_build":
 		follows = p.Build != nil
+	case "deployment":
+		follows = p.WorkflowRun != nil && p.Deployed != nil
 	case "deployment_status":
 		follows = p.WorkflowRun != nil && p.Deployment != nil
+	case "deployment_review":
+		// A run asks for one on its way. Giving it is a person's act.
+		follows = p.WorkflowRun != nil && p.Reviewers != nil && p.Action == "requested"
 	}
 	if follows {
 		set("follows", actor)
