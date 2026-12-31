@@ -75,6 +75,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -208,6 +209,22 @@ type index struct {
 	// running fast is an operational fact and averaging it into the arrival
 	// delay hides both.
 	Ahead int64 `json:"ahead,omitempty"`
+	// Next is the number after the highest a segment has been given. A name
+	// is not given twice, whatever retention deleted: a reader keeps its
+	// place by name (Mark), and would take the second for the one it has
+	// read.
+	Next int `json:"next,omitempty"`
+}
+
+// numbered brings Next up to the segments there are, which is all that is
+// known of a store an earlier version wrote.
+func (x *index) numbered() {
+	for _, seg := range x.Segments {
+		_, num, _ := strings.Cut(strings.TrimSuffix(seg.Name, ".jsonl"), "-")
+		if n, err := strconv.Atoi(num); err == nil && n >= x.Next {
+			x.Next = n + 1
+		}
+	}
 }
 
 // clone is a copy of the index that shares nothing with it, for putting
@@ -510,15 +527,16 @@ func (s *Spool) ensure(at time.Time) error {
 			return err
 		}
 	}
-	// A name that already exists on disk is not a name to reuse. The count
-	// is only a starting point: retention applying a plan shrinks the index,
-	// and a writer rolling its next segment against that shrunken index
-	// would compute the name of a file still on disk — appending today's
-	// events into a sealed segment of the same day, whose digest then
-	// matches nothing and whose events are counted twice. Existing files win
-	// over the count, always; called under the writer's lock, where the
-	// check and the create cannot interleave with another writer's.
-	seq := len(s.idx.Segments)
+	// A name that has been given is not a name to reuse. The next number is
+	// only a starting point: an index put back or
+	// written by an earlier version may not know of a file still on disk,
+	// and appending today's events into a sealed segment of the same day
+	// leaves a digest that matches nothing and events counted twice.
+	// Existing files win over the number, always; called under the writer's
+	// lock, where the check and the create cannot interleave with another
+	// writer's.
+	s.idx.numbered()
+	seq := max(len(s.idx.Segments), s.idx.Next)
 	var name string
 	for {
 		name = fmt.Sprintf("%s-%04d.jsonl", at.UTC().Format("20060102"), seq)
@@ -533,6 +551,7 @@ func (s *Spool) ensure(at time.Time) error {
 		return err
 	}
 	s.open = f
+	s.idx.Next = seq + 1
 	s.idx.Segments = append(s.idx.Segments,
 		Segment{Name: name, First: at, Last: at, Spanned: true})
 	s.cur = len(s.idx.Segments) - 1

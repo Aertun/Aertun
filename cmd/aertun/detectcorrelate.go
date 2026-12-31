@@ -157,19 +157,41 @@ type correlations struct {
 	span      time.Duration
 	watermark time.Time
 	from      time.Time
+	// settled is where from would be had nothing been stored late: a window
+	// that began before it was decided by an earlier run, and is decided
+	// again only for an event that run did not have.
+	settled time.Time
+	// back is given what looking back at windows decided before finds.
+	back func(finding.Finding, time.Time)
+	// raised is the windows that are findings already, by correlation, whom
+	// it is about and when the window began, with when each ended.
+	raised map[string]time.Time
+}
+
+// lookBack has the run read the windows from since once more as well, and
+// give what they hold to record.
+func (c *correlations) lookBack(since time.Time, record func(finding.Finding, time.Time)) {
+	c.back = record
+	if c.from.IsZero() {
+		return
+	}
+	if since = since.Add(-2*c.span - time.Hour); since.Before(c.from) {
+		c.from = since
+	}
 }
 
 // prepareCorrelations loads and validates every correlation, builds an
 // engine for each that is not switched off, and decides how far back this
-// run reads and to where it will close windows. It reads no events and
+// run reads and to where it will close windows. It looks at no event but
+// for the arrival times past read, which is how far the rules have got, and
 // moves no cursor: the feeding is the caller's scan and the deciding is
 // finish.
 //
 // A nil return is not an error: it means there is nothing to correlate this
 // run, and every method on a nil *correlations says the same.
 func prepareCorrelations(dir string, rules []detect.Rule,
-	rings map[string]detect.Placement, sp *spool.Spool,
-	cursors map[string]time.Time, now time.Time) (*correlations, error) {
+	rings map[string]detect.Placement, sp *spool.Spool, view *spool.View,
+	read spool.Mark, cursors map[string]time.Time, now time.Time) (*correlations, error) {
 
 	corrs, err := correlationsIn(dir)
 	if err != nil || len(corrs) == 0 {
@@ -230,6 +252,20 @@ func prepareCorrelations(dir string, rules []detect.Rule,
 	// hours of windows that were never decided, and nothing would say so.
 	// The first run reads everything the store holds.
 	if prev := cursors[correlateCursor]; !prev.IsZero() {
+		c.settled = prev.Add(-2*c.span - time.Hour)
+		// Something stored since then may carry an earlier arrival: the last
+		// run is then taken to have got no further than it would have on the
+		// day that arrived, and the windows it could have fallen in are read
+		// and decided again.
+		if read != nil {
+			oldest, err := view.EarliestPast(read)
+			if err != nil {
+				return nil, err
+			}
+			if upTo := oldest.Add(-sp.Lateness(0.99)); !oldest.IsZero() && upTo.Before(prev) {
+				prev = upTo
+			}
+		}
 		c.from = prev.Add(-2*c.span - time.Hour)
 	}
 	return c, nil
@@ -244,7 +280,7 @@ func prepareCorrelations(dir string, rules []detect.Rule,
 // correlations read the store themselves: a suppression is a decision that
 // the events it hides are not worth counting, not a decision about who
 // counts them.
-func (c *correlations) observe(e telemetry.Event, matched []*detect.Program,
+func (c *correlations) observe(e telemetry.Event, isNew bool, matched []*detect.Program,
 	sups []detect.Suppression, now time.Time) error {
 
 	if c == nil {
@@ -264,7 +300,7 @@ func (c *correlations) observe(e telemetry.Event, matched []*detect.Program,
 			}
 			// No watermark on the way in: everything is read before
 			// anything is closed, so nothing is "late" within a run.
-			if oerr := eng.Observe(correlate.Seen{Rule: p.ID, Event: e},
+			if oerr := eng.Observe(correlate.Seen{Rule: p.ID, Event: e, New: isNew},
 				time.Time{}); oerr != nil {
 				return oerr
 			}
@@ -273,12 +309,12 @@ func (c *correlations) observe(e telemetry.Event, matched []*detect.Program,
 	return nil
 }
 
-// finish decides every window the watermark has passed and folds new hits
-// into the register. Called once the scan that fed the engines is done,
+// finish decides every window the watermark has passed and gives new hits to
+// record, which says whether they opened a finding. Called once the scan that fed the engines is done,
 // because a window can only be decided once everything that could land in
 // it has been observed.
 func (c *correlations) finish(root string,
-	rings map[string]detect.Placement, reg *finding.Register,
+	rings map[string]detect.Placement, record func(finding.Finding, time.Time) bool,
 	cursors map[string]time.Time, now time.Time) (correlationRun, error) {
 
 	if c == nil {
@@ -297,20 +333,27 @@ func (c *correlations) finish(root string,
 				// it is not decided here; the run that saw all of it did.
 				continue
 			}
-			c.run.Hits++
 			entity := hitEntity(h)
-			key := fmt.Sprintf("%s|%s|%d", corr.ID, entity, h.From.Unix())
-			if _, done := raised[key]; done {
-				continue
-			}
-			raised[key] = h.To
-			if _, isNew := reg.Record(finding.Finding{
+			f := finding.Finding{
 				Kind: finding.FromDetection, Title: corr.Title, Source: corr.ID,
 				Entity: entity, Severity: corr.Severity, State: finding.Open,
 				Trial: rings[corr.ID].Ring == detect.Trial,
 				Evidence: []finding.Evidence{{At: h.To, What: h.Why(),
 					Source: "correlation", Tainted: true}},
-			}, h.To); isNew {
+			}
+			key := fmt.Sprintf("%s|%s|%d", corr.ID, entity, h.From.Unix())
+			if h.From.Before(c.settled) && !h.New {
+				if _, done := raised[key]; c.back != nil && !done {
+					c.back(f, h.To)
+				}
+				continue
+			}
+			c.run.Hits++
+			if _, done := raised[key]; done {
+				continue
+			}
+			raised[key] = h.To
+			if record(f, h.To) {
 				c.run.Opened++
 			}
 		}
@@ -324,7 +367,17 @@ func (c *correlations) finish(root string,
 		}
 	}
 	cursors[correlateCursor] = c.watermark
-	return c.run, saveJSONFile(correlatedPath(root), raised)
+	c.raised = raised
+	return c.run, nil
+}
+
+// keep writes which windows are findings already, once the findings are
+// written.
+func (c *correlations) keep(root string) error {
+	if c == nil {
+		return nil
+	}
+	return saveJSONFile(correlatedPath(root), c.raised)
 }
 
 // quietRulesAreCounted refuses a quiet rule that no correlation names. It

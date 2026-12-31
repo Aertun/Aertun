@@ -429,6 +429,33 @@ const MaxEvidence = 25
 // Register holds findings and deduplicates them.
 type Register struct {
 	byKey map[string]*Finding
+	// read is, per producer, how much of each segment of the event store it
+	// has read. Kept with the findings and not beside them, so what was
+	// read and what it led to are written as one or not at all.
+	read map[string]map[string]int64
+}
+
+// ReadTo is how much of each segment of the event store a producer has
+// read, and nil when it has kept no such place.
+func (r *Register) ReadTo(producer string) map[string]int64 { return r.read[producer] }
+
+// SetReadTo keeps a producer's place in the event store; nil forgets it.
+func (r *Register) SetReadTo(producer string, to map[string]int64) {
+	if to == nil {
+		delete(r.read, producer)
+		return
+	}
+	if r.read == nil {
+		r.read = map[string]map[string]int64{}
+	}
+	r.read[producer] = to
+}
+
+// Holds reports whether a finding like f is in the register, in whatever
+// state.
+func (r *Register) Holds(f Finding) bool {
+	_, ok := r.byKey[Key(f.Kind, f.Source, f.Entity)]
+	return ok
 }
 
 // NewRegister starts an empty one.

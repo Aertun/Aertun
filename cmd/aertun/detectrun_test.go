@@ -400,6 +400,8 @@ func TestTheRulesTheCorrelationsAndTheIndicatorsKeepTheirOwnWindows(t *testing.T
 	cursors[detectCursor] = b0.Add(2*time.Minute + 30*time.Second)
 	cursors[correlateCursor] = time.Time{}
 	cursors[intelCursor] = time.Time{}
+	reg.SetReadTo(detectCursor, nil)
+	reg.SetReadTo(intelCursor, nil)
 	if err := finding.Save(findingsPath(root), reg, cursors); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,320 @@
+// SPDX-FileCopyrightText: 2026 Rashik Adhikari
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package spool
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/aertun/aertun/internal/telemetry"
+)
+
+func numbered(n int, received time.Time) telemetry.Event {
+	return telemetry.Event{Source: "test/view", Class: telemetry.ClassAPIActivity,
+		Actor: telemetry.ID{Issuer: "test", Value: "somebody"}, Message: fmt.Sprint(n),
+		Time: received.Add(-time.Second), Received: received}
+}
+
+func readAll(t *testing.T, v *View, want ...Wanted) []string {
+	t.Helper()
+	var got []string
+	if err := v.Read(want, func(_ Place, e telemetry.Event) error {
+		got = append(got, e.Message)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// TestAReaderByPlaceReadsEveryEventOnce.
+//
+// Events with arrival times in no order are stored by two writers in batches
+// of any size, rolling, released and sealed as it comes, with old segments
+// deleted now and then. A reader that comes back at any moment reads every
+// event exactly once.
+func TestAReaderByPlaceReadsEveryEventOnce(t *testing.T) {
+	deleted := 0
+	defer func() {
+		if deleted == 0 {
+			t.Error("no old segment was ever deleted, so that was not tried")
+		}
+	}()
+	for seed := range uint64(8) {
+		rnd := rand.New(rand.NewPCG(seed, 7))
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+		opt := Options{SegmentBytes: 2000, Keep: 72 * time.Hour, Now: func() time.Time { return now }}
+		if seed%2 == 1 {
+			// Deleted for want of room, on the day they were written.
+			opt.Cap = 6000
+		}
+		open := func() *Spool {
+			s, err := Open(dir, opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		writers := []*Spool{open(), open()}
+		reader := open()
+		seen := map[string]int{}
+		mark := Mark{}
+		read := func() {
+			v, err := reader.View()
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldest, err := v.EarliestPast(mark)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var least time.Time
+			if err := v.Read([]Wanted{{Past: mark}}, func(p Place, e telemetry.Event) error {
+				if mark.Has(p) {
+					t.Errorf("seed %d: %v was read before", seed, p)
+				}
+				if least.IsZero() || e.Received.Before(least) {
+					least = e.Received
+				}
+				seen[e.Message]++
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !least.Equal(oldest) {
+				t.Errorf("seed %d: the earliest past the mark is %s, not %s", seed, least, oldest)
+			}
+			mark = v.Mark()
+		}
+		n := 0
+		for range 100 {
+			now = now.Add(time.Duration(rnd.IntN(60)) * time.Minute)
+			wr := writers[rnd.IntN(2)]
+			switch rnd.IntN(8) {
+			case 0:
+				if err := wr.Seal(); err != nil {
+					t.Fatal(err)
+				}
+			case 1:
+				if err := wr.Release(); err != nil {
+					t.Fatal(err)
+				}
+			case 2:
+				read()
+				// All of it was read, so nothing deleted now is unread.
+				if p := reader.Retain(); !p.Empty() {
+					n, err := reader.Apply(p)
+					if err != nil {
+						t.Fatal(err)
+					}
+					deleted += n
+				}
+			case 3, 4:
+				read()
+			default:
+				var batch []telemetry.Event
+				for range 1 + rnd.IntN(6) {
+					n++
+					batch = append(batch, numbered(n, now.Add(-time.Duration(rnd.IntN(2000))*time.Minute)))
+				}
+				if _, err := wr.AppendBatch(batch); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		read()
+		for i := 1; i <= n; i++ {
+			if seen[fmt.Sprint(i)] != 1 {
+				t.Fatalf("seed %d: event %d of %d was read %d times", seed, i, n, seen[fmt.Sprint(i)])
+			}
+		}
+	}
+}
+
+// A View is one moment: a reader that has read it to its end has read what
+// its Mark says, whatever was stored while it read.
+func TestAViewHoldsNothingStoredAfterIt(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s, err := Open(t.TempDir(), Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(n int) {
+		if _, err := s.Append(numbered(n, now)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(1)
+	first, err := s.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(2)
+	if got := readAll(t, first, Wanted{}); !slices.Equal(got, []string{"1"}) {
+		t.Errorf("the view reads %v", got)
+	}
+	if err := s.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	put(3)
+	if got := readAll(t, first, Wanted{}); !slices.Equal(got, []string{"1"}) {
+		t.Errorf("once its segment is sealed the view reads %v", got)
+	}
+	next, err := s.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, next, Wanted{Past: first.Mark()}); !slices.Equal(got, []string{"2", "3"}) {
+		t.Errorf("past the first view: %v", got)
+	}
+	if at, err := next.EarliestPast(next.Mark()); err != nil || !at.IsZero() {
+		t.Errorf("past everything: %v %v", at, err)
+	}
+}
+
+// Lines a writer wrote and then took back, its index not saved, were never
+// stored: a reader that had read them would have been past what the next
+// writer puts in their place.
+func TestLinesTheIndexDoesNotCountAreNotReadYet(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	s, err := Open(dir, Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(numbered(1, now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Release(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, s.Segments()[0].Name)
+	stored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cut off between its lines and its index.
+	if err := os.WriteFile(path, append(slices.Clone(stored), stored...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, v, Wanted{Past: Mark{}}); len(got) != 1 {
+		t.Errorf("read %v while they may still be taken back", got)
+	}
+	mark := v.Mark()
+	// The writer never came back, and another began a segment of its own.
+	if _, err := s.Append(numbered(2, now)); err != nil {
+		t.Fatal(err)
+	}
+	if v, err = s.View(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, v, Wanted{Past: mark}); !slices.Equal(got, []string{"1", "2"}) {
+		t.Errorf("read %v, not what was left behind and what followed", got)
+	}
+}
+
+// One pass for several readers gives each what it would have read alone.
+func TestOneReadServesReadersAtDifferentPlaces(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(3, 9))
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s, err := Open(t.TempDir(), Options{SegmentBytes: 3000, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marks []Mark
+	for i := range 200 {
+		at := now.Add(time.Duration(i) * time.Minute)
+		if i%3 == 0 {
+			at = at.Add(-time.Duration(rnd.IntN(600)) * time.Minute)
+		}
+		if _, err := s.Append(numbered(i, at)); err != nil {
+			t.Fatal(err)
+		}
+		if i%23 == 0 {
+			v, err := s.View()
+			if err != nil {
+				t.Fatal(err)
+			}
+			marks = append(marks, v.Mark())
+		}
+	}
+	v, err := s.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 60 {
+		readers := []Wanted{{Past: marks[rnd.IntN(len(marks))]}, {Since: now.Add(time.Duration(rnd.IntN(260)-40) * time.Minute)},
+			{Past: marks[rnd.IntN(len(marks))]}}
+		if rnd.IntN(10) == 0 {
+			readers[1] = Wanted{}
+		}
+		together := make([][]string, len(readers))
+		if err := v.Read(readers, func(p Place, e telemetry.Event) error {
+			some := false
+			for i, r := range readers {
+				if r.Wants(p, e.Received) {
+					some = true
+					together[i] = append(together[i], e.Message)
+				}
+			}
+			if !some {
+				t.Errorf("%v is wanted by none", p)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range readers {
+			if alone := readAll(t, v, r); !slices.Equal(alone, together[i]) {
+				t.Fatalf("reader %d (%+v) read %v alone and %v with the others", i, r.Since, alone, together[i])
+			}
+		}
+		var ranged []string
+		if err := s.Range(readers[1].Since, time.Time{}, func(e telemetry.Event) error {
+			ranged = append(ranged, e.Message)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ranged, together[1]) {
+			t.Fatalf("by arrival it read %v, and Range %v", together[1], ranged)
+		}
+	}
+}
+
+// The only segment there was, deleted, does not give its name to the next.
+func TestADeletedSegmentsNameIsNotGivenAgain(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s, err := Open(t.TempDir(), Options{Cap: 1, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := map[string]bool{}
+	for i := range 4 {
+		if _, err := s.Append(numbered(i, now)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Seal(); err != nil {
+			t.Fatal(err)
+		}
+		name := s.Segments()[0].Name
+		if given[name] {
+			t.Fatalf("%s was given twice", name)
+		}
+		given[name] = true
+		if n, err := s.Apply(s.Retain()); err != nil || n != 1 {
+			t.Fatalf("deleted %d: %v", n, err)
+		}
+	}
+}

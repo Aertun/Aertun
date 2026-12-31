@@ -268,6 +268,7 @@ func (s *Spool) Apply(p Plan) (int, error) {
 		}
 		gone++
 	}
+	s.idx.numbered()
 	s.idx.Segments = remaining
 	if s.cur >= 0 {
 		// The open segment moved in the slice. Find it again by name rather

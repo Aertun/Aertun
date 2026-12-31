@@ -16,6 +16,8 @@ import (
 type Seen struct {
 	Rule  string
 	Event telemetry.Event
+	// New is the caller's to set: an event no earlier evaluation was given.
+	New bool
 }
 
 // Hit is a correlation that fired.
@@ -33,6 +35,18 @@ type Hit struct {
 	Severity telemetry.Severity `json:"severity,omitempty"`
 	// Sample is a few of the events, so somebody can see what this is.
 	Sample []telemetry.Event `json:"-"`
+	// New reports that one of the events it was decided over was new, so an
+	// earlier evaluation of the same window can have come out differently.
+	New bool `json:"-"`
+}
+
+func anyNew(in []Seen) bool {
+	for _, s := range in {
+		if s.New {
+			return true
+		}
+	}
+	return false
 }
 
 // MaxSample caps what a hit carries back.
@@ -337,7 +351,7 @@ func (e *Engine) temporal(key string, start int64, b *bucket, prior *closed) (Hi
 		h := Hit{
 			Rule: e.rule.Title, From: from, To: from.Add(e.rule.Timespan),
 			Severity: e.rule.Severity, Group: groupOf(key),
-			Rules: firedOrder(within),
+			Rules: firedOrder(within), New: anyNew(within),
 		}
 		for _, s := range within {
 			if len(h.Sample) < MaxSample {
@@ -440,6 +454,7 @@ func (e *Engine) evaluate(key string, start int64, b *bucket) (Hit, bool) {
 		To:       from.Add(e.rule.Timespan),
 		Severity: e.rule.Severity,
 		Group:    groupOf(key),
+		New:      anyNew(b.events),
 	}
 	ordered := append([]Seen(nil), b.events...)
 	sort.SliceStable(ordered, func(i, j int) bool {

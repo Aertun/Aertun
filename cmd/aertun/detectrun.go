@@ -40,14 +40,46 @@ func findingsPath(root string) string { return filepath.Join(root, "findings.jso
 // detectCursor is the name this producer's position is kept under.
 const detectCursor = "detect"
 
+// ownCursor is the name of the place this program's own records are read
+// from until the rules keep one for everything.
+const ownCursor = "detect-own"
+
+// notYetRead is what a producer still wants of the event store: what is past
+// the place it kept, or, when all it has is the arrival time a version
+// before 0.2.3 kept, what arrived after that.
+func notYetRead(reg *finding.Register, cursors map[string]time.Time, producer string) spool.Wanted {
+	if to := reg.ReadTo(producer); to != nil {
+		return spool.Wanted{Past: to}
+	}
+	since := cursors[producer]
+	if !since.IsZero() {
+		// The event at exactly the cursor was counted last time.
+		since = since.Add(time.Nanosecond)
+	}
+	return spool.Wanted{Since: since}
+}
+
+// later is the later of two times.
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
 // detectRun evaluates the rules over events that arrived since the last run.
 func detectRun(root string, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	rulesAt := fs.String("rules", "", "where the rules live")
 	since := fs.Duration("since", 0,
 		"on a first run, how far back to look (zero means everything held)")
+	again := fs.Duration("again", 0,
+		"also read once more what arrived in this long, for findings nobody has")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *again < 0 {
+		return fmt.Errorf("--again takes how far back to read, such as 720h")
 	}
 
 	caller := resolveCaller(root, flagToken)
@@ -62,7 +94,7 @@ func detectRun(root string, args []string) error {
 		return err
 	}
 	defer sp.Close()
-	sum, err := detectPass(root, *rulesAt, *since, caller, sp)
+	sum, err := detectPass(root, *rulesAt, *since, *again, caller, sp)
 	if err != nil {
 		return err
 	}
@@ -78,6 +110,7 @@ func detectRun(root string, args []string) error {
 		"correlations": sum.Corr.Rules, "correlated": sum.Corr.Hits,
 		"correlation_dropped": sum.Corr.Dropped,
 		"indicators":          sum.Indicators, "indicator_hits": sum.IntelHit,
+		"read_again": sum.Again, "opened_again": sum.OpenedAgain,
 	}) {
 		return nil
 	}
@@ -99,6 +132,11 @@ func detectRun(root string, args []string) error {
 	if sum.Indicators > 0 {
 		w.Human("  %s%d indicator(s): %d event(s) carried one%s\n", dim,
 			sum.Indicators, sum.IntelHit, reset)
+	}
+	if *again > 0 {
+		w.Human("  %sread %d earlier event(s) again: %d finding(s) nobody had. "+
+			"No automation was started for them%s\n", dim, sum.Again,
+			sum.OpenedAgain, reset)
 	}
 	if sum.Events == 0 {
 		w.Human("  %snothing arrived since the last run%s\n", dim, reset)
@@ -129,29 +167,26 @@ type detectSummary struct {
 	Corr                                            correlationRun
 	Indicators, IntelHit, Findings                  int
 	Through                                         time.Time
-	// New are the findings this pass opened, from any of its parts.
+	// Again is how many events a pass that was asked to look back read once
+	// more, and OpenedAgain the findings that opened.
+	Again, OpenedAgain int
+	// New are the findings this pass opened, from any of its parts, but for
+	// those of looking back: what they are about is over, and an automation
+	// acts on what is happening.
 	New []finding.Finding
 }
 
 // errNoRules is a pass with nothing to ask.
 var errNoRules = errors.New("no rules to run")
 
-// earlierWindow is the earlier of two window starts, where a zero window
-// means "from the beginning" and is therefore earlier than every date.
-func earlierWindow(a, b time.Time) time.Time {
-	if a.IsZero() || b.IsZero() {
-		return time.Time{}
-	}
-	if b.Before(a) {
-		return b
-	}
-	return a
-}
-
 // detectPass runs the rules over what arrived since the last pass: the
 // command's body, and what the server runs the moment events are pushed to
 // it or collected on a schedule.
-func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *spool.Spool) (*detectSummary, error) {
+//
+// again, when it is not zero, has it also read what arrived in that long
+// once more, for a finding that is not in the register: an earlier version
+// passed events over. What was found then is not counted again.
+func detectPass(root, rulesAt string, since, again time.Duration, caller *Caller, sp *spool.Spool) (*detectSummary, error) {
 	loaded, err := rulesIn(rulesDir(root, rulesAt))
 	if err != nil {
 		return nil, err
@@ -209,29 +244,72 @@ func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *s
 	for _, f := range reg.All(now) {
 		before[f.ID] = true
 	}
-	from := cursors[detectCursor]
-	switch {
-	case !from.IsZero():
-		// Range is [from, to): the event at exactly the cursor was counted
-		// last time.
-		from = from.Add(time.Nanosecond)
-	case since > 0:
-		from = now.Add(-since)
+	forRules := notYetRead(reg, cursors, detectCursor)
+	if forRules.Past == nil && forRules.Since.IsZero() && since > 0 {
+		forRules.Since = now.Add(-since)
+	}
+	// A run that has kept no place for the rules yet has to tell which of
+	// this program's own records they have read: an earlier version read
+	// them as it stored them, whatever their arrival. So where the store
+	// ends before any is added is kept first, and a run that then fails
+	// leaves the next one knowing which are new.
+	var own spool.Mark
+	if forRules.Past == nil {
+		if own = reg.ReadTo(ownCursor); own == nil {
+			before, verr := sp.View()
+			if verr != nil {
+				return nil, verr
+			}
+			own = before.Mark()
+			reg.SetReadTo(ownCursor, own)
+			if serr := finding.Save(path, reg, cursors); serr != nil {
+				return nil, serr
+			}
+		}
 	}
 
 	// What this program itself recorded, so the rules about it read it.
-	selfEvents, err := storeSelfEvents(root, sp, now)
-	if err != nil {
+	if _, err := storeSelfEvents(root, sp, now); err != nil {
 		return nil, err
 	}
 	// What its models did, the same way: a proposal, a refusal, a tool
 	// call an agent made through MCP.
-	agentEvents, err := storeAgentEvents(root, sp, now)
+	if _, err := storeAgentEvents(root, sp, now); err != nil {
+		return nil, err
+	}
+	// Everything stored by now, those records included, and nothing stored
+	// while this reads: the next run reads what is past it.
+	view, err := sp.View()
 	if err != nil {
 		return nil, err
 	}
+	// ruled reports whether the rules have still to read an event.
+	ruled := func(at spool.Place, e telemetry.Event) bool {
+		if own != nil && (e.Source == SelfSource || e.Source == AgentSource) {
+			return !own.Has(at)
+		}
+		return forRules.Wants(at, e.Received)
+	}
 
-	var events, matches, opened, suppressed int
+	var events, matches, opened, suppressed, readAgain int
+	// back is what looking back opened, by finding.
+	back := map[string]bool{}
+	recordBack := func(f finding.Finding, at time.Time) {
+		if key := finding.Key(f.Kind, f.Source, f.Entity); back[key] || !reg.Holds(f) {
+			back[key] = true
+			reg.Record(f, at)
+		}
+	}
+	// recordNow is for what is new. What looking back has just opened is
+	// then about something that is happening after all.
+	recordNow := func(f finding.Finding, at time.Time) (isNew bool) {
+		_, isNew = reg.Record(f, at)
+		if key := finding.Key(f.Kind, f.Source, f.Entity); back[key] {
+			delete(back, key)
+			isNew = true
+		}
+		return isNew
+	}
 	var through time.Time
 	// The rules are run as compiled programs: every pattern and CIDR block
 	// prepared once, and the event's field map built once per event for
@@ -254,6 +332,21 @@ func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *s
 			}
 		}
 		return hit
+	}
+	found := func(p *detect.Program, e telemetry.Event) finding.Finding {
+		return finding.Finding{
+			Kind: finding.FromDetection, Title: p.Title, Source: p.ID,
+			Entity: e.Actor, Severity: p.Severity, State: finding.Open,
+			Technique: p.Technique,
+			Trial:     rings[p.ID].Ring == detect.Trial,
+			Evidence: []finding.Evidence{{
+				At: e.Time, What: e.Message, Source: e.Source,
+				Alert: alertOf(e),
+				// Always. Log text is written by whoever can reach the
+				// log, including whoever is being detected.
+				Tainted: true,
+			}},
+		}
 	}
 	// What one event does: every rule that matches it, through the
 	// suppressions and rings, into the queue.
@@ -280,44 +373,32 @@ func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *s
 				// Counted by a correlation, and raising nothing itself.
 				continue
 			}
-			if _, isNew := reg.Record(finding.Finding{
-				Kind: finding.FromDetection, Title: p.Title, Source: p.ID,
-				Entity: e.Actor, Severity: p.Severity, State: finding.Open,
-				Technique: p.Technique,
-				Trial:     rings[p.ID].Ring == detect.Trial,
-				Evidence: []finding.Evidence{{
-					At: e.Time, What: e.Message, Source: e.Source,
-					Alert: alertOf(e),
-					// Always. Log text is written by whoever can reach the
-					// log, including whoever is being detected.
-					Tainted: true,
-				}},
-			}, e.Time); isNew {
+			if recordNow(found(p, e), e.Time) {
 				opened++
 			}
 		}
 	}
-	// Aertun's own records first, as they are copied: they are read here,
-	// once, and never by the pass below, so that their arrival time — now —
-	// does not move the cursor outside platforms' events are read by.
-	for _, e := range selfEvents {
-		consider(e, match(e))
+	reconsider := func(e telemetry.Event, matched []*detect.Program) {
+		for _, p := range matched {
+			hidden := p.Quiet
+			for _, sup := range sups {
+				hidden = hidden || sup.Hides(p.ID, e, now)
+			}
+			if !hidden {
+				recordBack(found(p, e), e.Time)
+			}
+		}
 	}
-	for _, e := range agentEvents {
-		consider(e, match(e))
-	}
-
 	// The correlations and the indicators are prepared before the store is
 	// read, because each of the three — rules, correlations, indicators —
-	// keeps a window of its own and the one scan has to start at the
-	// earliest of them. Every consumer then applies its own window per
-	// event, which is what three separate scans did by starting in
-	// different places; the events each one sees, and the order it sees
-	// them in, are the same as they were, and that is the property the
-	// watermark logic in internal/correlate and the reproducibility of the
-	// whole run stand on.
+	// has got to a place of its own and one scan feeds them all. Each is
+	// asked about every event, which is what three separate scans did by
+	// starting in different places; the events each one sees, and the order
+	// it sees them in, are the same as they were, and that is the property
+	// the watermark logic in internal/correlate and the reproducibility of
+	// the whole run stand on.
 	corr, err := prepareCorrelations(rulesDir(root, rulesAt), rules, rings,
-		sp, cursors, now)
+		sp, view, forRules.Past, cursors, now)
 	if err != nil {
 		return nil, err
 	}
@@ -326,55 +407,66 @@ func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *s
 		return nil, err
 	}
 	live := liveIndicators(held, now)
-	intelFrom := cursors[intelCursor]
-	if !intelFrom.IsZero() {
-		// Range is [from, to): the event at exactly the cursor was counted
-		// last time.
-		intelFrom = intelFrom.Add(time.Nanosecond)
+	forIntel := notYetRead(reg, cursors, intelCursor)
+	wanted := []spool.Wanted{forRules}
+	if own != nil {
+		wanted = append(wanted, spool.Wanted{Past: own})
 	}
-	// The earliest of the three windows, where a zero window means "from
-	// the beginning" and is therefore earlier than every date.
-	scanFrom := from
+	var forAgain spool.Wanted
+	if again > 0 {
+		forAgain.Since = now.Add(-again)
+		wanted = append(wanted, forAgain)
+	}
+	var forCorr spool.Wanted
 	if corr != nil {
-		scanFrom = earlierWindow(scanFrom, corr.from)
+		if again > 0 {
+			corr.lookBack(forAgain.Since, recordBack)
+		}
+		forCorr.Since = corr.from
+		wanted = append(wanted, forCorr)
 	}
 	if held.Len() > 0 {
-		scanFrom = earlierWindow(scanFrom, intelFrom)
+		wanted = append(wanted, forIntel)
 	}
 	var intelHit, intelOpened int
 	var intelThrough time.Time
-	err = sp.Range(scanFrom, time.Time{}, func(e telemetry.Event) error {
-		inRules := e.Source != SelfSource && e.Source != AgentSource &&
-			(from.IsZero() || !e.Received.Before(from))
-		inCorr := corr != nil &&
-			(corr.from.IsZero() || !e.Received.Before(corr.from))
-		inIntel := held.Len() > 0 &&
-			(intelFrom.IsZero() || !e.Received.Before(intelFrom))
-		if !inRules && !inCorr && !inIntel {
+	err = view.Read(wanted, func(at spool.Place, e telemetry.Event) error {
+		inRules := ruled(at, e)
+		inCorr := corr != nil && forCorr.Wants(at, e.Received)
+		inIntel := held.Len() > 0 && forIntel.Wants(at, e.Received)
+		inAgain := again > 0 && forAgain.Wants(at, e.Received)
+		if !inRules && !inCorr && !inIntel && !inAgain {
 			return nil
 		}
 		var matched []*detect.Program
-		if inRules || inCorr {
+		if inRules || inCorr || inAgain {
 			matched = match(e)
 		}
+		if inAgain && !inRules {
+			readAgain++
+			reconsider(e, matched)
+		}
+		if inAgain && !inIntel {
+			for _, h := range live.Match(e) {
+				recordBack(intelFinding(h, e), e.Time)
+			}
+		}
 		if inRules {
-			if e.Received.After(through) {
-				through = e.Received
+			if e.Source != SelfSource && e.Source != AgentSource {
+				through = later(through, e.Received)
 			}
 			consider(e, matched)
 		}
 		if inCorr {
-			if oerr := corr.observe(e, matched, sups, now); oerr != nil {
+			if oerr := corr.observe(e, inRules, matched, sups, now); oerr != nil {
 				return oerr
 			}
 		}
 		if inIntel {
-			if e.Received.After(intelThrough) {
-				intelThrough = e.Received
-			}
+			intelThrough = later(intelThrough, e.Received)
 			for _, h := range live.Match(e) {
 				intelHit++
-				if _, isNew := reg.Record(intelFinding(h, e), e.Time); isNew {
+				if recordNow(intelFinding(h, e), e.Time) {
 					intelOpened++
 				}
 			}
@@ -385,20 +477,30 @@ func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *s
 		return nil, err
 	}
 	if !through.IsZero() {
-		cursors[detectCursor] = through
+		cursors[detectCursor] = later(cursors[detectCursor], through)
 	}
-	if !intelThrough.IsZero() {
-		cursors[intelCursor] = intelThrough
+	reg.SetReadTo(detectCursor, view.Mark())
+	reg.SetReadTo(ownCursor, nil)
+	if held.Len() > 0 {
+		if !intelThrough.IsZero() {
+			cursors[intelCursor] = later(cursors[intelCursor], intelThrough)
+		}
+		reg.SetReadTo(intelCursor, view.Mark())
 	}
 	// The correlations decide only now: a window can be closed once every
 	// event that could land in it has been observed, and the scan above was
 	// the last of those.
-	corrRun, err := corr.finish(root, rings, reg, cursors, now)
+	corrRun, err := corr.finish(root, rings, recordNow, cursors, now)
 	if err != nil {
 		return nil, err
 	}
 	opened += corrRun.Opened + intelOpened
 	if err := finding.Save(path, reg, cursors); err != nil {
+		return nil, err
+	}
+	// After the register: a window kept as raised whose finding was not
+	// written would never be one.
+	if err := corr.keep(root); err != nil {
 		return nil, err
 	}
 	if suppressed > 0 {
@@ -421,6 +523,9 @@ func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *s
 		"indicators":     strconv.Itoa(held.Len()),
 		"indicator_hits": strconv.Itoa(intelHit),
 	}
+	if again > 0 {
+		detail["again"], detail["opened_again"] = again.String(), strconv.Itoa(len(back))
+	}
 	// What the run raised is sealed in this entry, so "Aertun raised it by
 	// then" is a claim `proof sealed --finding` can check.
 	maps.Copy(detail, sealFindings(root, raised))
@@ -431,7 +536,8 @@ func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *s
 	})
 	sum := &detectSummary{Rules: len(rules), Events: events, Matches: matches,
 		Opened: opened, Suppressed: suppressed, Off: off, Corr: corrRun,
-		Indicators: held.Len(), IntelHit: intelHit, Findings: reg.Len(), Through: through}
+		Indicators: held.Len(), IntelHit: intelHit, Findings: reg.Len(), Through: through,
+		Again: readAgain, OpenedAgain: len(back)}
 	for _, f := range raised {
 		// Trial findings are recorded but kept from the automations, as Risk
 		// keeps them from its scores (risk.go): a rule that has not earned
@@ -440,7 +546,7 @@ func detectPass(root, rulesAt string, since time.Duration, caller *Caller, sp *s
 		// let them in by — Kinds lists no such field — so the exclusion is
 		// made here, where what the automations see of a run is collected,
 		// rather than left to every author to remember.
-		if f.State == finding.Open && !f.Trial {
+		if f.State == finding.Open && !f.Trial && !back[finding.Key(f.Kind, f.Source, f.Entity)] {
 			sum.New = append(sum.New, f)
 		}
 	}

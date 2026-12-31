@@ -1,6 +1,35 @@
 Aertun NEWS
 ***********
 
+Version 0.2.3
+=============
+
+* Security: the detection rules, the correlations and the threat indicators
+  could pass events over for good.  A run remembered the latest arrival time
+  it had read, and events are not stored in the order they arrive: a
+  scheduled collection gives all it brings the time it began.  When a
+  webhook's events were stored and read while a collection waited or was
+  under way, or a delivery was stored late because the store had failed, what
+  was stored after them with an earlier time was never read.  A run now
+  remembers its place in the store, not a time, and correlations look back to
+  whatever was stored late.  The events themselves were always stored: hunts,
+  evidence exports and revocation proofs read them.
+
+  To have what an earlier version passed over read now, run once
+
+      aertun detect run --again 2160h
+
+  which reads the ninety days the store keeps unless told otherwise.  It opens
+  the findings nobody has, counts none twice, and starts no automation for
+  them.  A rule added since then reads those days for the first time, and may
+  open findings of its own.
+
+* A detection run that stopped half-way, over a file it could not read or a
+  full disk, never read what Aertun itself had recorded since the run before
+  it.  The next run now does.
+
+* A file of the event store is never given the name of one that was deleted.
+
 Version 0.2.2
 =============
 
