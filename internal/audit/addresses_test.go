@@ -121,6 +121,68 @@ func TestAPasswordThatEndsTheHostEarlyIsNotWritten(t *testing.T) {
 	}
 }
 
+// The other shapes a credential in an address takes: typed with a character
+// that ends one, without a scheme, written into something else, or as a
+// parameter that is not in a query.
+func TestACredentialIsNotWrittenHoweverItsAddressIs(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://dana:12345/SECRET@siem.example/in":        "https://…@siem.example/in",
+		"https://dana:12345?SECRET@siem.example/in":        "https://…@siem.example/in",
+		"https://t0kenSECRET/x@siem.example/in":            "https://…@siem.example/in",
+		"https://dana:pa SECRET@siem.example/in":           "https://…@siem.example/in",
+		"https://dana:pa\"SECRET@siem.example/in":          "https://…@siem.example/in",
+		"https://dana:pa<SECRET>@siem.example/in":          "https://…@siem.example/in",
+		"https://dana:pa`SECRET@siem.example/in":           "https://…@siem.example/in",
+		`parse "https://dana:pa ss/w0rd@h.example/in": x`:  `parse "https://…@h.example/in": x`,
+		"https://dana:SECRET and no more":                  "https://… and no more",
+		"https%3A%2F%2Fdana%3ASECRET%40siem.example":       "https%3A%2F%2F…",
+		"https%3A%2F%2Fsiem.example%2Fin":                  "https%3A%2F%2Fsiem.example%2Fin",
+		"//dana:SECRET@siem.example/in":                    "//…@siem.example/in",
+		"dana:SECRET@siem.example:6514":                    "…@siem.example:6514",
+		"redis://:SECRET@cache.internal:6379/0":            "redis://…@cache.internal:6379/0",
+		"siem.example/in?token=SECRET&v=1":                 "siem.example/in?token=…&v=1",
+		"https://siem.example/in;token=SECRET":             "https://siem.example/in;…",
+		"host=db user=app password=SECRET dbname=x":        "host=db user=app password=… dbname=x",
+		`{"url":"https:\/\/dana:SECRET@siem.example\/in"}`: `{"url":"https://…@siem.example/in"}`,
+		// And what is not one.
+		"okta:dana@example.com":                   "okta:dana@example.com",
+		"entra:dana@example.com signed in":        "entra:dana@example.com signed in",
+		"ghcr.io/acme/app:v1@sha256:1234abcd":     "ghcr.io/acme/app:v1@sha256:1234abcd",
+		"docker://localhost:5000/app@sha256:12ab": "docker://localhost:5000/app@sha256:12ab",
+		"https://social.example:8443/@dana":       "https://social.example:8443/@dana",
+		"https://example.com/u/dana@example.com":  "https://example.com/u/dana@example.com",
+		"git@github.com:acme/x.git":               "git@github.com:acme/x.git",
+		"arn:aws:iam::111122223333:user/dana":     "arn:aws:iam::111122223333:user/dana",
+	} {
+		if got := WithoutCredentials(in); got != want {
+			t.Errorf("WithoutCredentials(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+// A value known to be an address is written as where it is, whatever else
+// was typed with it.
+func TestAnAddressSettingIsWrittenAsWhereItIs(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                                             "",
+		"https://siem.example":                                         "https://siem.example",
+		"https://siem.example:8443/":                                   "https://siem.example:8443",
+		"https://siem.example/in/SECRET":                               "https://siem.example/…",
+		"https://siem.example?token=SECRET":                            "https://siem.example/…",
+		"https://siem.example/in?token=ab SECRET":                      "…",
+		"https://dana:12345/SECRET@siem.example/in":                    "…",
+		"https://t0kenSECRET/x@siem.example/in":                        "…",
+		"https://dana:SECRET@siem.example/in":                          "https://…@siem.example/…",
+		"dana:SECRET@siem.example:6514":                                "…",
+		"https://a.example/caep|NAME, https://b.example/x?k=SECRET|N2": "https://a.example/…, https://b.example/…",
+		"https://dana:pa,SECRET@siem.example":                          "…, …",
+	} {
+		if got := OnlyWhere(in); got != want {
+			t.Errorf("OnlyWhere(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // What a record names as an address and does not hold a credential is
 // written as it was given, and so is everything that is not an address.
 func TestAnAddressWithoutCredentialsIsWrittenAsItIs(t *testing.T) {

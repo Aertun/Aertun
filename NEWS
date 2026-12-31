@@ -4,95 +4,6 @@ Aertun NEWS
 Unreleased
 ==========
 
-* Security: built with Go 1.27.5, which fixes six vulnerabilities in Go's
-  own library that Aertun reaches, in its web server and outgoing
-  connections, its form uploads and its JSON reader: GO-2026-7037,
-  7038, 7039, 7049, 7051 and 7052.  Anybody who builds from source needs
-  Go 1.27.5 too.
-
-* Security: `aertun proof revocation` no longer signs "proven" for an AWS
-  role that came back.  AWS gives every use of a role a new name, and the
-  proof matched names exactly, so a role stopped under one session and seen
-  acting under the next was taken for a stranger.  Watch the role
-  (`--identity aws:arn:aws:iam::ACCOUNT:role/NAME`): every session of it now
-  counts as it, and one session on its own is refused with the role to name
-  instead.  A proof made for a single session of a role should be made again.
-
-* Security: a revocation proof covers only the time whose records can have
-  arrived.  It ran up to the moment it was made, though a source such as
-  CloudTrail may deliver a quarter of an hour late, so a use in the last
-  minutes was missed and "proven" was signed over them.  The period now ends
-  that much earlier by default, and a later --until is refused with the time
-  to use.
-
-* Security: a revocation proof follows what the identity had opened.  A
-  session an AWS user opened before it was stopped, a session that session
-  opened, and a key it made for another user go on working, and each is now
-  matched by its key's id and counts as the identity, back to thirty days
-  before the revocation.  One that cannot be followed (no key id in the
-  record, a role in an account not collected here, or a GitHub deploy key,
-  which outlives whoever made it and is not named when it is used) makes
-  the proof inconclusive, and the proof says how many.  A deploy key that
-  was deleted is no longer one of them.
-
-* Security: more ways a revocation proof said "proven" and should not have:
-  - a call that failed for its own reasons, such as NoSuchBucketPolicy, was
-    counted as the credential being refused.  Only a refusal is one now,
-    and only of something the identity could do before: a key nobody
-    disabled is refused what it never could do as well;
-  - a record the mapping could not read was passed over.  One in the period
-    that names the identity, or was not kept to ask, makes it inconclusive;
-  - a use recorded after the period's default end is no longer left out: the
-    period then runs to now;
-  - AWS names and GitHub logins are matched whatever their case, and an IAM
-    user or GitHub account that is renamed is followed by the id it keeps;
-  - an identity nothing has ever seen, named beside one that was, is refused
-    rather than carried in a proof that says nothing of it;
-  - records are read to now, not to a day after the period, and a source not
-    yet read to the period's end counts as quiet;
-  - a GitHub organization is a source of its own, as an AWS account is.
-  One person's session of an IAM Identity Center role can be watched by
-  itself, since its name is theirs every time.
-
-* A revocation proof says what each log it rests on does not record:
-  CloudTrail leaves out reading an object unless data events are on, and
-  GitHub's webhooks leave out clones and fetches.
-
-* `aertun inbound add github NAME` reads what GitHub's webhooks send, on every
-  GitHub plan, and needs no mapping named.  The mapping it used to ask for,
-  github/audit, is the audit log's, which no webhook carries, so such a feed
-  stored nothing; one already added starts reading as it is.  Each event is
-  stored with who did it, on what, and nothing anybody wrote.  A finished
-  workflow is not taken for its author at work, a check is its app's, and a
-  run started by a timer is the act of whoever left it running.  An app's
-  login, such as triage[bot], can now be named in a proof.  The admin screen
-  no longer asks for GitHub's mapping, and both it and the terminal say
-  where on GitHub the address and secret go.  `--mapping` still takes one of
-  your own.
-
-* AWS's own services acting for themselves, which CloudTrail records without
-  an ARN, are stored under the service's name rather than turned away.
-
-* Security: a revocation proof judges each AWS account and region apart.
-  They were one source, so when the region an identity worked in stopped
-  arriving, any event from another region passed for it still listening, and
-  "proven" was signed over a silence nobody was watching.  The proof now
-  names each one, such as aws/cloudtrail/111122223333/eu-west-1.
-
-* Security: an address is no longer written to the audit log with the
-  credentials it can hold.  A user and password, a query and a fragment are
-  each written as "…", in every detail and resource of every record; the
-  scheme, the host and the path stay.  Until now the log refused a detail
-  named like a secret and never looked at values, so `aertun config set
-  siem.stream.url` or `ssf.transmit.receivers`, on the command line or the
-  Settings screen, with a token in the address wrote the token to the log,
-  and so did a kill switch whose notice to such an address failed.  Anybody
-  who can read the log, and any SIEM it is streamed to, could read them.
-  Records already written are not changed, because the log cannot be
-  edited without showing it: if an address you gave one of these settings
-  holds a secret, change that secret where it was issued.  A secret in the
-  path of an address is not hidden.  Present since 0.1.0.
-
 * The Aertun Evidence Protocol, version 1: every party that sees an AI
   agent's action can say so in a signed receipt, and a reconciliation of
   those receipts says whether the parties agree.  Receipts are SCITT signed
@@ -371,12 +282,6 @@ Unreleased
   is rated unknown.  `git branch -D` and `git stash drop` are still asked
   about: a gc can prune an old branch's commits before an undo.
 
-* A read of the event store beside a writer no longer fails on the line
-  the writer is part way through.  A segment still being appended to may
-  end in an unfinished line; it is now left until it is whole, and the
-  reader sees the store as it stood a moment before.  A sealed segment is
-  read as strictly as before, a torn line there being damage.
-
 * `aertun research export` writes the dataset a paper's figures are drawn
   from, so that every figure traces back to a signed file.  It holds
   eleven tables, one JSON Lines file each: the events in the window by
@@ -432,18 +337,14 @@ Unreleased
   server's receipt; the test suite reconciles one against Aertun's own
   agent interface.  `aertun receipt init` sets up the receipt log.
 
-* Dead letters.  A record a source's mapping turns away (a required field
-  absent, a time it cannot read, an event that would not be usable) is no
-  longer only counted: it is kept, whole, because a mapping usually breaks
-  when the source renames a field and the fixed mapping needs the new one.
-  Values the secret detector recognises are masked first; a record over
-  64 KiB is counted and not kept; each source keeps at most 1,000 for 14
-  days, in files only the store's owner can read.  `aertun telemetry
-  dead-letter` lists them with the paths they lacked, `replay SOURCE`
-  maps them again with the current mapping and stores what now maps, and
-  `purge SOURCE` removes them; the daily counts outlive the records, and
-  the source-quality ledger now degrades a day on which the mapping turned
-  away one record in twenty or more.
+* Dead letters, with a command.  The records a source's mapping turns away
+  are kept since 0.2.2; a mapping usually breaks when the source renames a
+  field, and the fixed mapping needs the new one.  `aertun telemetry
+  dead-letter` lists them with the paths they lacked, `replay SOURCE` maps
+  them again with the current mapping and stores what now maps, and `purge
+  SOURCE` removes them; the daily counts outlive the records, and the
+  source-quality ledger now degrades a day on which the mapping turned away
+  one record in twenty or more.
 
 * A source-quality ledger.  For each source and each day (by arrival, so
   a finished day never changes and is measured once), it counts events,
@@ -548,6 +449,137 @@ Unreleased
   still runs its rules over what was stored before it reports the error,
   so nothing stored goes unread and what it raises reaches the
   automations.
+
+
+Version 0.2.2
+=============
+
+* Aertun is now licensed under the GNU Affero General Public License,
+  version 3 (AGPL-3.0-only).  Running it asks nothing of you, inside a
+  company or anywhere else.  Whoever changes it and gives the changed copy
+  out, or lets others use it over a network, offers those people its source;
+  the console's footer links to the source, and INSTALL says how to point it
+  at yours.  0.1.0, 0.2.0 and 0.2.1 were published under the Apache License
+  2.0 and stay available under it.  Icons, typeface and data by others keep
+  their own licences (NOTICE).
+
+* Security: built with Go 1.27.5, which fixes six vulnerabilities in Go's
+  own library that Aertun reaches, in its web server and outgoing
+  connections, its form uploads and its JSON reader: GO-2026-7037,
+  7038, 7039, 7049, 7051 and 7052.  Anybody who builds from source needs
+  Go 1.27.5 too.
+
+* Security: `aertun proof revocation` said "proven" of identities that had
+  not stopped.  Make again any proof you rely on that 0.2.0 or 0.2.1 made.
+  What an identity did is now recognised:
+  - under every session of an AWS role.  AWS names each use of a role anew,
+    and the proof matched names exactly, so a role that came back was taken
+    for a stranger.  Watch the role (`--identity
+    aws:arn:aws:iam::ACCOUNT:role/NAME`); one session on its own is refused
+    with the role to name instead, except one person's session of an IAM
+    Identity Center role, whose name is theirs every time;
+  - with the sessions and keys it had opened in the ninety days before it
+    was stopped, however many steps on, matched by the id AWS gives each;
+  - under another name, when an IAM user, a GitHub account or a GitHub app
+    that writes checks is renamed, and whatever the case of the letters;
+  - through somebody else's name: a workflow run it started again, and what a
+    GitHub app writes with a person's token;
+  - in every record up to the moment it is asked, not only to a day after the
+    period.  An identity known to have acted after the period a proof covers
+    is not proven stopped, whatever --until says.
+
+* Security: a revocation proof says "inconclusive", and what would settle it,
+  where it used to pass over what it could not tell:
+  - a record of one of the identity's own systems that could not be read or
+    kept, when it names the identity or cannot be asked (below);
+  - a call refused for want of a permission, unless the identity had been
+    let do that same thing before: a key nobody disabled is refused what it
+    never could do as well.  A call that failed for its own reasons, such as
+    NoSuchBucketPolicy, was let in, and counts as a use;
+  - a credential it had made that no record of its use would name: a session
+    whose record has no key id, a password or a service credential set for
+    another user, a GitHub deploy key.  One taken back before the period
+    starts no longer counts;
+  - a key it had made for another user, still in use after it was stopped;
+  - a role that was stopped and is still being given out;
+  - a session it had opened in another AWS account, unless that account's
+    log is collected here and kept arriving;
+  - a message GitHub says is about something earlier, or that carries the
+    words of an older one under a new delivery's name.
+
+* Security: a revocation proof judges each source that can fall silent by
+  itself: each AWS account and region, each GitHub organization, and each
+  repository whose webhook is its own.  Any event from another region passed
+  for a silent one still listening.  It covers only the time whose records
+  can have arrived, by how late each system delivers, and a log read from a
+  file only to the file's last record.  An identity nothing has ever seen,
+  named beside one that was, is refused.
+
+* A revocation proof has a second version, at
+  https://aertun.github.io/proof/revocation/v2.  It adds what the source
+  leaves out (CloudTrail does not record reading an object unless data events
+  are on, and GitHub's webhooks do not say who cloned), what could not be
+  told, what was seen in the grace, who a record names when that is not the
+  identity itself, and a later use when one is known.  Proofs of the first
+  version still verify, by the rules they were signed under.  0.2.1 and
+  before cannot read the second, and say so.
+
+* A record that a source's mapping cannot read is kept for fourteen days, up
+  to a thousand for each source, with what the secret detector finds in it
+  masked, so that a revocation proof can ask whether it names the identity.
+  How many were not kept is counted, each with the time it came.
+
+* Security: what a feed is sent and cannot keep is counted.  The limit on
+  deliveries a minute was used up by anybody, signed or not, so a flood of
+  unsigned ones had the sender's own turned away with nothing said; it now
+  counts only what is shown to come from the sender.  A webhook of up to
+  twenty-five megabytes is read, the most GitHub sends, where one over a
+  megabyte was refused.  A delivery is not taken for one already seen because
+  it has the same name, which GitHub does not sign, but for the same words.
+
+* `aertun inbound add github NAME` reads what GitHub's webhooks send, on every
+  GitHub plan, and needs no mapping named.  The mapping it used to ask for,
+  github/audit, is the audit log's, which no webhook carries, so such a feed
+  stored nothing; one already added starts reading as it is.  Each event is
+  stored with who did it, on what, and nothing anybody wrote.  A finished
+  workflow is not taken for its author at work, a check is its app's, and a
+  run started by a timer is the act of whoever left it running.  An app's
+  login, such as triage[bot], can now be named in a proof.  The admin screen
+  no longer asks for GitHub's mapping, and both it and the terminal say
+  where on GitHub the address and secret go.  `--mapping` still takes one of
+  your own.
+
+* AWS's own services acting for themselves, workloads and people signing in
+  through another provider, and callers from another account, which
+  CloudTrail records without an ARN, are stored under the name it does give
+  rather than turned away.
+
+* Security: what the console refuses to somebody who has not shown who they
+  are is in the audit log.  An account locked after repeated failures, a
+  sign-in link that names nothing and a refused SAML sign-in were turned
+  away as they should be, and the log took no record of them, because they
+  name nobody; it is now written under where they came from.  Until the next
+  record was written, the log was also reported as one that could not be.
+
+* Security: an address is no longer written to the audit log with the
+  credentials it can hold.  A setting that is an address
+  (`siem.stream.url`, `ssf.transmit.receivers`, `admin.base_url`) is
+  written as its scheme and host alone.  In every other detail and resource
+  of every record, a user and password, a query and a fragment are each
+  written as "…", and the scheme, the host and the path stay.  Until now the
+  log refused a detail named like a secret and never looked at values, so
+  setting one of these, on the command line or the Settings screen, with a
+  token in the address wrote the token to the log, and so did a kill switch
+  whose notice to such an address failed.  Anybody who can read the log, and
+  any SIEM it is streamed to, could read them.  Records already written are
+  not changed, because the log cannot be edited without showing it: if an
+  address you gave one of these settings holds a secret, change that secret
+  where it was issued.  Present since 0.1.0.
+
+* Fixed: a hunt, a detection or a report running while events were being
+  stored could read half of the line being written and fail.  A reader now
+  waits for a line to be whole; a segment that is finished is read as
+  strictly as before, so a torn line there is still reported as damage.
 
 
 Version 0.2.1

@@ -264,7 +264,7 @@ func TestNoCommandLogsTheSecretInAnAddress(t *testing.T) {
 	if failed["receiver"] != "http://127.0.0.1:1/signals?…" || !strings.Contains(failed["error"], "127.0.0.1:1/signals?…") {
 		t.Errorf("the log should still say who was not told, and why: %v", failed)
 	}
-	if set := auditActions(root)["config.set"]; len(set) != 2 || set[1]["to"] != "https://siem.example/ingest?…" {
+	if set := auditActions(root)["config.set"]; len(set) != 2 || set[1]["to"] != "https://siem.example/…" {
 		t.Errorf("the log should still say where the stream goes: %v", set)
 	}
 	raw, err := os.ReadFile(auditPath(root))

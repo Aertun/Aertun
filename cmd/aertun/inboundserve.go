@@ -247,8 +247,10 @@ type inboundServer struct {
 	failing int
 	signals []automate.Event
 	rate    map[string]*rateWindow
-	work    chan struct{}
-	dirty   bool
+	// large are the places for a body over smallBody being read.
+	large chan struct{}
+	work  chan struct{}
+	dirty bool
 	// fresh is that events were stored since the rules last ran, by the
 	// worker or by a delivery that found the store free.
 	fresh bool
@@ -327,7 +329,13 @@ func newInboundServer(root string) *inboundServer {
 	c.Purpose = "signals"
 	c.UserAgent = "aertun/1 (+shared signals receiver)"
 	s := &inboundServer{root: root, now: time.Now, keyClient: c, receivers: map[string]cachedReceiver{},
-		rate: map[string]*rateWindow{}, work: make(chan struct{}, 1)}
+		rate: map[string]*rateWindow{}, large: make(chan struct{}, 4), work: make(chan struct{}, 1)}
+	// From here what a feed is sent and cannot be read is kept.
+	if err := deadLetters(root).Begin(s.now()); err != nil {
+		record(root, audit.Record{Action: "inbound.store", Resource: "/feeds", Outcome: audit.Failure,
+			Principal: automateBy, Kind: audit.KindService, Verified: true,
+			Detail: map[string]string{"error": onOneLine("dead letters: " + err.Error())}})
+	}
 	if st, err := loadFeedStatus(root); err == nil {
 		s.status = st
 	} else {
@@ -680,6 +688,17 @@ func (s *inboundServer) seal(f inbound.Feed, digests []string) error {
 }
 
 // mapping is the source mapping a feed's records go through.
+// readsDelivery reports whether a GitHub feed's mapping reads what this
+// program makes of a delivery, rather than the body as GitHub sent it, which
+// is what one of the operator's own reads, whatever they called it.
+func (s *inboundServer) readsDelivery(f inbound.Feed) bool {
+	if f.Mapping == "github/audit" {
+		return true
+	}
+	src, err := s.mapping(f)
+	return f.Mapping == githubSource && err == nil && src.Time == "arrived"
+}
+
 func (s *inboundServer) mapping(f inbound.Feed) (source.Source, error) {
 	name := f.Mapping
 	if f.Kind == inbound.Okta {
@@ -789,25 +808,32 @@ func (s *inboundServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if f.Off {
-		http.Error(w, "this feed is switched off", http.StatusServiceUnavailable)
-		return
-	}
-	if !s.allow(name) {
-		w.Header().Set("Retry-After", "60")
-		http.Error(w, "too many deliveries", http.StatusTooManyRequests)
-		return
-	}
-	limit := int64(1 << 20)
+	limit := int64(smallBody)
 	switch f.Kind {
 	case inbound.SSF:
 		limit = ssf.MaxToken
 	case inbound.AuditStream:
 		limit = streamBodyLimit
+	case inbound.Webhook, inbound.GitHub:
+		limit = webhookBodyLimit
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	// Their senders keep what was not taken and send it again, so nothing
+	// is lost by turning them away before anything is read. A webhook's
+	// sender does not, so what it sent is read and checked first, and one
+	// turned away is counted (turnedAway).
+	if f.Kind == inbound.SSF || f.Kind == inbound.AuditStream {
+		if code, why := s.closed(f); code != 0 {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, why, code)
+			return
+		}
+	}
+	body, code, err := s.body(w, r, limit)
 	if err != nil {
-		http.Error(w, "the body is too large", http.StatusRequestEntityTooLarge)
+		if f.Kind == inbound.Webhook || f.Kind == inbound.GitHub {
+			s.notKept(f, err.Error())
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	switch f.Kind {
@@ -821,6 +847,89 @@ func (s *inboundServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.auditStream(w, r, f, body)
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+const (
+	// smallBody is what any delivery may be without waiting for a place.
+	smallBody = 1 << 20
+	// webhookBodyLimit is the largest webhook taken: GitHub sends nothing
+	// over twenty-five megabytes, and a push of many commits is one of the
+	// deliveries that most needs reading.
+	webhookBodyLimit = 25 << 20
+	// largeWait is how long a large body waits for a place. GitHub gives up
+	// after ten seconds.
+	largeWait = 8 * time.Second
+)
+
+// body reads what was sent. One over smallBody waits for one of a few
+// places, so that many at once cannot fill the memory before any of them
+// has shown who it is from.
+func (s *inboundServer) body(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, int, error) {
+	in := http.MaxBytesReader(w, r.Body, limit)
+	small, err := io.ReadAll(io.LimitReader(in, smallBody+1))
+	if err == nil && len(small) > smallBody {
+		wait := time.NewTimer(largeWait)
+		defer wait.Stop()
+		select {
+		case s.large <- struct{}{}:
+			defer func() { <-s.large }()
+		case <-wait.C:
+			return nil, http.StatusServiceUnavailable, errors.New("too many large deliveries at once")
+		}
+		var rest []byte
+		rest, err = io.ReadAll(in)
+		small = append(small, rest...)
+	}
+	var over *http.MaxBytesError
+	switch {
+	case errors.As(err, &over):
+		return nil, http.StatusRequestEntityTooLarge, errors.New("the body is too large")
+	case err != nil:
+		return nil, http.StatusBadRequest, errors.New("the body did not arrive whole")
+	}
+	return small, 0, nil
+}
+
+// closed is why a feed takes nothing now, zero when it does.
+func (s *inboundServer) closed(f inbound.Feed) (int, string) {
+	switch {
+	case f.Off:
+		return http.StatusServiceUnavailable, "this feed is switched off"
+	case !s.allow(f.Name):
+		return http.StatusTooManyRequests, "too many deliveries"
+	}
+	return 0, ""
+}
+
+// turnedAway answers a delivery that showed who it is from to a feed that
+// takes nothing now, and counts it. It is asked after the check, because the
+// count of deliveries is a limit on the sender: counted before it, anybody
+// could use the minute up with unsigned ones and have the sender's own
+// turned away.
+func (s *inboundServer) turnedAway(w http.ResponseWriter, f inbound.Feed) bool {
+	code, why := s.closed(f)
+	if code == 0 {
+		return false
+	}
+	s.notKept(f, why)
+	w.Header().Set("Retry-After", "60")
+	http.Error(w, why, code)
+	return true
+}
+
+// notKept counts a delivery that came from a feed's sender, or may have, and
+// was not stored. A sender that does not try again leaves nothing else of
+// it, and a proof that an identity did nothing has to know there was
+// something nobody read.
+func (s *inboundServer) notKept(f inbound.Feed, why string) {
+	s.refused(f.Name, why)
+	src, err := s.mapping(f)
+	if err == nil {
+		err = deadLetters(s.root).Add(src.Issuer+"/"+src.Stream, []deadletter.Refused{{}}, s.now())
+	}
+	if err != nil {
+		s.recordDropped(pushed{feed: f, docs: []any{nil}}, onOneLine(why+"; "+err.Error()))
 	}
 }
 
@@ -840,9 +949,12 @@ func (s *inboundServer) okta(w http.ResponseWriter, r *http.Request, f inbound.F
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
 	case http.MethodPost:
+		if s.turnedAway(w, f) {
+			return
+		}
 		d, err := inbound.ParseOkta(body)
 		if err != nil {
-			s.refused(f.Name, err.Error())
+			s.notKept(f, err.Error())
 			http.Error(w, "not an event hook delivery", http.StatusBadRequest)
 			return
 		}
@@ -858,6 +970,7 @@ func (s *inboundServer) okta(w http.ResponseWriter, r *http.Request, f inbound.F
 			if d.EventID != "" {
 				s.seen.Forget(f.Name + ":" + d.EventID)
 			}
+			s.notKept(f, "too many deliveries wait for the store")
 			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
 		}
@@ -879,12 +992,18 @@ func (s *inboundServer) webhook(w http.ResponseWriter, r *http.Request, f inboun
 	secrets, err := loadSecrets(s.root)
 	secret := secrets[f.Secret]
 	if err != nil || secret == "" {
+		s.notKept(f, "this feed has no secret to check against")
 		http.Error(w, "this feed has no secret to check against", http.StatusServiceUnavailable)
 		return
 	}
 	var id string
 	if f.Kind == inbound.GitHub {
-		id, err = inbound.VerifyGitHub(r.Header, body, secret)
+		if id, err = inbound.VerifyGitHub(r.Header, body, secret); err == nil {
+			// What is signed is the body and not the delivery's name, so
+			// another body under a name already seen is another delivery.
+			sum := sha256.Sum256(body)
+			id += " " + hex.EncodeToString(sum[:])
+		}
 	} else {
 		id, err = inbound.VerifyStandard(r.Header, body, secret, s.now())
 	}
@@ -893,13 +1012,16 @@ func (s *inboundServer) webhook(w http.ResponseWriter, r *http.Request, f inboun
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if s.turnedAway(w, f) {
+		return
+	}
 	if !s.seen.First(f.Name+":"+id, s.now()) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	at := s.now().UTC()
 	var docs []any
-	if f.Kind == inbound.GitHub && (f.Mapping == githubSource || f.Mapping == "github/audit") {
+	if f.Kind == inbound.GitHub && s.readsDelivery(f) {
 		// A feed added when github/audit was the mapping to name has read
 		// nothing since: the audit log is not what a webhook delivers.
 		f.Mapping = githubSource
@@ -912,12 +1034,13 @@ func (s *inboundServer) webhook(w http.ResponseWriter, r *http.Request, f inboun
 	}
 	if err != nil {
 		s.seen.Forget(f.Name + ":" + id)
-		s.refused(f.Name, err.Error())
+		s.notKept(f, err.Error())
 		http.Error(w, "the body is not JSON records", http.StatusBadRequest)
 		return
 	}
 	if err := s.accept(pushed{feed: f, docs: docs, at: at}); err != nil {
 		s.seen.Forget(f.Name + ":" + id)
+		s.notKept(f, "too many deliveries wait for the store")
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
@@ -936,6 +1059,9 @@ func (s *inboundServer) bearerWebhook(w http.ResponseWriter, r *http.Request, f 
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if s.turnedAway(w, f) {
+		return
+	}
 	sum := sha256.Sum256(body)
 	id := f.Name + ":" + hex.EncodeToString(sum[:])
 	if !s.seen.First(id, s.now()) {
@@ -945,12 +1071,13 @@ func (s *inboundServer) bearerWebhook(w http.ResponseWriter, r *http.Request, f 
 	docs, err := inbound.RecordLines(body)
 	if err != nil {
 		s.seen.Forget(id)
-		s.refused(f.Name, err.Error())
+		s.notKept(f, err.Error())
 		http.Error(w, "the body is not JSON records", http.StatusBadRequest)
 		return
 	}
 	if err := s.accept(pushed{feed: f, docs: docs, at: s.now().UTC()}); err != nil {
 		s.seen.Forget(id)
+		s.notKept(f, "too many deliveries wait for the store")
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}

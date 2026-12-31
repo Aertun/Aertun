@@ -192,7 +192,7 @@ func proofRevocation(root string, args []string) error {
 
 	win := revoke.Window{Revoked: in.Revoked, Grace: *grace, Until: until, Lookback: *lookback,
 		Stretch: *stretch}
-	seen, err := gather(root, win, watched, now)
+	seen, err := gather(root, win, watched, events, now)
 	if err != nil {
 		return err
 	}
@@ -204,10 +204,10 @@ func proofRevocation(root string, args []string) error {
 	}
 	if *untilAt == "" {
 		win.Until = seen.end(until)
-	} else if at, ok := seen.after(until); ok {
-		fmt.Fprintf(os.Stderr, "it acted again at %s, after the period this proof covers\n",
-			at.Format(time.RFC3339))
 	}
+	// A proof that ends before a use says so in what it signs.
+	in.Later, _ = seen.after(win.Until)
+	in.Opened = in.Revoked.Add(-proof.RevocationOpenedSince)
 	if !win.From().Before(win.Until) {
 		return fmt.Errorf("it is too early to say: the grace ends at %s, and records of these "+
 			"identities are here only up to %s. Ask again an hour or more after the grace",
@@ -231,10 +231,10 @@ func proofRevocation(root string, args []string) error {
 	for _, a := range seen.acts {
 		if a.at.Before(win.Until) {
 			line(map[string]any{"source": a.source, "actor": a.id, "at": a.at, "refused": a.refused,
-				"unclear": a.unclear})
+				"by": a.by, "unclear": a.unclear})
 		}
 	}
-	in.Sources, in.Uses, err = seen.weigh(win, deadLetters(root), in.Kind == proof.RevokedAgent)
+	in.Sources, in.Uses, in.InGrace, err = seen.weigh(root, win, events, in.Kind == proof.RevokedAgent)
 	if err != nil {
 		return err
 	}
@@ -298,7 +298,37 @@ func proofRevocation(root string, args []string) error {
 			w.Human("%s\n", describe(st))
 		}
 	}
+	if st.Predicate.Verdict == proof.Inconclusive {
+		if at, ok := seen.endingAt(root, win, events, in); ok && *untilAt == "" {
+			seen.hint("every source was still being heard at %s: --until %s covers the time up to then",
+				at.Format(time.RFC3339), at.Format(time.RFC3339))
+		}
+		for _, h := range seen.hints {
+			fmt.Fprintf(os.Stderr, "  to settle it: %s\n", h)
+		}
+	}
 	return notProven(st)
+}
+
+// endingAt is an earlier end that would be proven, when what is missing is
+// only the last of a source's records.
+func (g *revokeEvidence) endingAt(root string, win revoke.Window, events []audit.Event, in proof.RevocationInput) (time.Time, bool) {
+	for _, s := range g.witnesses() {
+		if at := g.last[s]; at.Before(win.Until) {
+			win.Until = at
+		}
+	}
+	if !win.Until.Before(in.Until) || !win.From().Before(win.Until) {
+		return time.Time{}, false
+	}
+	win.Until = win.Until.Truncate(time.Second)
+	in.Until, in.Stretches = win.Until, win.Stretches()
+	var err error
+	if in.Sources, in.Uses, in.InGrace, err = g.weigh(root, win, events, in.Kind == proof.RevokedAgent); err != nil {
+		return time.Time{}, false
+	}
+	st, err := proof.ProveRevocation(in)
+	return win.Until, err == nil && st.Predicate.Verdict == proof.Proven
 }
 
 // lateness is how long after an act the slowest of the identities' own

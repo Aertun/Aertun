@@ -169,7 +169,7 @@ func (s *Server) handleSettingSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if second {
-		apply, msg, err := s.proposeSecond(p, dual.Setting, fmt.Sprintf("set %s to %s: %s", key, next, why),
+		apply, msg, err := s.proposeSecond(p, dual.Setting, fmt.Sprintf("set %s to %s: %s", key, config.ForLog(key, next), why),
 			dual.SettingChange{Key: key, Value: next, Reason: reason}, reason)
 		if err != nil {
 			s.settingsBack(w, r, err.Error())
@@ -185,7 +185,7 @@ func (s *Server) handleSettingSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := map[string]string{
-		"setting": key, "from": before, "to": cfg.Raw(key), "by": p.Name,
+		"setting": key, "from": config.ForLog(key, before), "to": config.ForLog(key, cfg.Raw(key)), "by": p.Name,
 	}
 	if reason != "" {
 		detail["accepted_risk"] = reason

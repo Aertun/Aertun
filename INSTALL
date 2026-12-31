@@ -148,4 +148,10 @@ every change.
 Licence
 =======
 
-Apache License 2.0.  See LICENSE and NOTICE.
+GNU Affero General Public License, version 3 (AGPL-3.0-only).  Running
+Aertun asks nothing of you.  If you change it and let others use your copy
+over a network, offer them its source: build with
+
+  go build -ldflags "-X github.com/aertun/aertun/internal/admin.SourceURL=ADDRESS" ./cmd/aertun
+
+and the console's footer links to it.  See LICENSE and NOTICE.

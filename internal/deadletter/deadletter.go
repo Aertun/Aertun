@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"time"
 
@@ -70,12 +71,33 @@ type counts struct {
 	// Taken counts, by the day each was refused, the records a replay has
 	// since stored as events.
 	Taken map[string]int `json:"taken,omitempty"`
+	// Lost is when each record came that is counted in Refused and was not
+	// kept, for as many as there is room for: a day is too coarse to say
+	// whether one came before a stop or after it.
+	Lost []time.Time `json:"lost,omitempty"`
+	// Pruned is the last day whose counts were let go.
+	Pruned string `json:"pruned,omitempty"`
+}
+
+// lose counts a record that came at a time and was not kept.
+func (c *counts) lose(at time.Time) {
+	c.Dropped++
+	if len(c.Lost) >= MaxPerSource {
+		c.Lost = c.Lost[1:]
+	}
+	c.Lost = append(c.Lost, at.UTC())
 }
 
 func (s Store) base(source string) string {
 	sum := sha256.Sum256([]byte(source))
 	return filepath.Join(s.Dir, hex.EncodeToString(sum[:8]))
 }
+
+// keyID is an AWS access key's id. The detector takes it for a sign that a
+// secret is near, and it is not one: the event store keeps it with every
+// call, and a record of a stopped user's session that nothing else names it
+// by was masked past recognising.
+var keyID = regexp.MustCompile(`^(AKIA|ASIA)[0-9A-Z]{16}$`)
 
 // mask replaces what the secret detector recognises in every string.
 func mask(v any) any {
@@ -89,7 +111,11 @@ func mask(v any) any {
 		at := 0
 		for _, sp := range spans {
 			b.WriteString(x[at:sp[0]])
-			b.WriteString("[secret]")
+			if found := x[sp[0]:sp[1]]; keyID.MatchString(found) {
+				b.WriteString(found)
+			} else {
+				b.WriteString("[secret]")
+			}
 			at = sp[1]
 		}
 		b.WriteString(x[at:])
@@ -110,7 +136,8 @@ func mask(v any) any {
 	return v
 }
 
-// Refused is one record a mapping turned away, and why.
+// Refused is one record a mapping turned away, and why. A nil Record is one
+// that never arrived whole and is only known to have been sent.
 type Refused struct {
 	Record  any
 	Missing []string
@@ -143,8 +170,8 @@ func (s Store) Add(source string, refused []Refused, now time.Time) error {
 	for _, r := range refused {
 		c.Refused[day]++
 		body, err := json.Marshal(mask(r.Record))
-		if err != nil || len(body) > MaxRecord {
-			c.Dropped++
+		if err != nil || len(body) > MaxRecord || r.Record == nil {
+			c.lose(now)
 			continue
 		}
 		entries = append(entries, Entry{At: now.UTC(), Source: source, Missing: r.Missing, Record: body})
@@ -157,12 +184,15 @@ func (s Store) Add(source string, refused []Refused, now time.Time) error {
 	if over := len(entries) - cut - MaxPerSource; over > 0 {
 		cut += over
 	}
-	c.Dropped += cut
+	for _, e := range entries[:cut] {
+		c.lose(e.At)
+	}
 	entries = entries[cut:]
 	for d := range c.Refused {
 		if t, err := time.Parse("2006-01-02", d); err != nil || now.Sub(t) > CountDays*24*time.Hour {
 			delete(c.Refused, d)
 			delete(c.Taken, d)
+			c.Pruned = max(c.Pruned, d)
 		}
 	}
 	if err := s.write(base+".jsonl", entries); err != nil {
@@ -360,7 +390,8 @@ func (s Store) Replay(source string, try func(Entry) (bool, error)) (taken, left
 // Unsettled is what a source sent in [from, to) that nobody has read: how
 // many of the records still held about names, and how many were refused on
 // those days and are neither held nor since stored — too large to keep,
-// trimmed, or purged — which nobody can now ask.
+// trimmed, or purged — which nobody can now ask. A period older than the
+// counts reach is one more: whether anything was refused then is forgotten.
 func (s Store) Unsettled(source string, from, to time.Time, names func(string) bool) (named, gone int, err error) {
 	c, err := s.loadCounts(source)
 	if err != nil {
@@ -371,6 +402,12 @@ func (s Store) Unsettled(source string, from, to time.Time, names func(string) b
 		return 0, 0, err
 	}
 	held := map[string]int{}
+	for _, at := range c.Lost {
+		held[at.UTC().Format(time.DateOnly)]++
+		if !at.Before(from) && at.Before(to) {
+			gone++
+		}
+	}
 	for _, e := range entries {
 		held[e.At.UTC().Format(time.DateOnly)]++
 		if !e.At.Before(from) && e.At.Before(to) && names(string(e.Record)) {
@@ -378,12 +415,39 @@ func (s Store) Unsettled(source string, from, to time.Time, names func(string) b
 		}
 	}
 	first, last := from.UTC().Format(time.DateOnly), to.UTC().Format(time.DateOnly)
+	if first <= c.Pruned {
+		gone++
+	}
 	for day, n := range c.Refused {
 		if day >= first && day <= last {
 			gone += max(0, n-c.Taken[day]-held[day])
 		}
 	}
 	return named, gone, nil
+}
+
+// Began is when records first started being kept here, zero when they never
+// have been. What was refused before then left no more than a count elsewhere.
+func (s Store) Began() (time.Time, error) {
+	b, err := os.ReadFile(filepath.Join(s.Dir, "began"))
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, string(bytes.TrimSpace(b)))
+}
+
+// Begin says records are kept from now, once.
+func (s Store) Begin(now time.Time) error {
+	if at, err := s.Began(); err != nil || !at.IsZero() {
+		return err
+	}
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return err
+	}
+	return atomicfile.Write(filepath.Join(s.Dir, "began"), []byte(now.UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 }
 
 // Purge removes a source's held records; its counts stay.

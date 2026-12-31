@@ -14,7 +14,7 @@ import (
 //
 // Google's Material Symbols, Rounded, as Chrome's own settings and Google's
 // apps draw theirs, so a person moving between them and this recognises the
-// same pictures for the same things. They are Apache-2.0 and sit, with that
+// same pictures for the same things. They are Apache-2.0, unlike the rest, and sit, with that
 // licence and a note of where they came from, in assets/icons.
 //
 // Read once, at start, from the embedded files: only each file's single

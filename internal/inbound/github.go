@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,7 +32,13 @@ import (
 // from somebody's act. GitHub names the person whose push started a workflow
 // as the sender of every message about it, to its end, and an agent stopped
 // in between did not finish the job. Those name no actor, and say whose act
-// they follow from instead.
+// they follow from instead, when the body is the kind the header says: the
+// header is outside the signature, and one changed on the way would turn a
+// push into a job nobody did.
+//
+// A run started again is the act of whoever asked for it, which GitHub
+// names beside the first run's author, and it was asked for when that attempt
+// began. An app acting with a person's token is named beside the person.
 
 var gitHubEvent = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
@@ -49,15 +56,28 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		Organization login  `json:"organization"`
 		Enterprise   slug   `json:"enterprise"`
 		CheckRun     appRun `json:"check_run"`
+		CheckSuite   *any   `json:"check_suite"`
+		WorkflowJob  *any   `json:"workflow_job"`
+		Build        *any   `json:"build"`
+		Deployment   *any   `json:"deployment_status"`
 		WorkflowRun  *struct {
-			Event string `json:"event"`
+			ID         json.Number `json:"id"`
+			Event      string      `json:"event"`
+			Attempt    int         `json:"run_attempt"`
+			Started    string      `json:"run_started_at"`
+			Triggering login       `json:"triggering_actor"`
 		} `json:"workflow_run"`
+		Comment      viaApp `json:"comment"`
+		Issue        viaApp `json:"issue"`
+		PullRequest  viaApp `json:"pull_request"`
+		Review       viaApp `json:"review"`
 		Installation struct {
 			Account login `json:"account"`
 		} `json:"installation"`
 		Repository struct {
-			FullName string `json:"full_name"`
-			Owner    login  `json:"owner"`
+			FullName string          `json:"full_name"`
+			Owner    login           `json:"owner"`
+			PushedAt json.RawMessage `json:"pushed_at"`
 		} `json:"repository"`
 	}
 	if err := json.Unmarshal(body, &p); err != nil {
@@ -77,6 +97,24 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 	set("repo", p.Repository.FullName)
 	set("account", first(p.Organization.Login, p.Repository.Owner.Login, p.Installation.Account.Login, p.Enterprise.Slug))
 	set("sender_type", p.Sender.Type)
+	if h.Get("X-GitHub-Hook-Installation-Target-Type") == "repository" {
+		// A repository's own hook says nothing of the others'.
+		set("hook_repo", p.Repository.FullName)
+	}
+	// Only of the thing being made: a person closing what an app opened is
+	// the person.
+	made := map[string]viaApp{"created": p.Comment, "submitted": p.Review, "opened": p.Issue}[p.Action]
+	if event == "pull_request" {
+		made = p.PullRequest
+	}
+	if s := made.Via.Slug; s != "" && !(event == "pull_request" && p.Action != "opened") {
+		set("via", s+"[bot]")
+	}
+	if sec, err := strconv.ParseInt(string(p.Repository.PushedAt), 10, 64); err == nil && event == "push" {
+		// When GitHub took the push, which a delivery that failed and was
+		// sent again long after still says.
+		set("said_at", time.Unix(sec, 0).UTC().Format(time.RFC3339))
+	}
 	what := event
 	if p.Action != "" {
 		what += "." + p.Action
@@ -90,21 +128,33 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		// for one again is a person's act.
 		if s := p.CheckRun.App.Slug; s != "" && (p.Action == "created" || p.Action == "completed") {
 			set("follows", p.Sender.Login)
+			set("app_id", p.CheckRun.App.ID.String())
 			actor = s + "[bot]"
 		}
 	case "check_suite":
-		follows = p.Action != "rerequested"
+		follows = p.Action != "rerequested" && p.CheckSuite != nil
 	case "workflow_run":
+		if p.WorkflowRun == nil {
+			break
+		}
 		// A run being asked for is the act, and one asked for by the clock
 		// is the job somebody left running in their name.
 		follows = p.Action != "requested"
-		if p.WorkflowRun != nil {
-			set("trigger", p.WorkflowRun.Event)
+		set("trigger", p.WorkflowRun.Event)
+		if again := p.WorkflowRun; again.Attempt > 1 && again.Triggering.Login != "" {
+			// Every message about the attempt says the same one act.
+			follows, actor, p.Sender = false, again.Triggering.Login, again.Triggering
+			set("same_act", fmt.Sprintf("run %s attempt %d", again.ID, again.Attempt))
+			if t, err := time.Parse(time.RFC3339, again.Started); err == nil && t.Before(at) {
+				set("acted_at", t.UTC().Format(time.RFC3339))
+			}
 		}
-	case "workflow_job", "page_build":
-		follows = true
+	case "workflow_job":
+		follows = p.WorkflowJob != nil
+	case "page_build":
+		follows = p.Build != nil
 	case "deployment_status":
-		follows = p.WorkflowRun != nil
+		follows = p.WorkflowRun != nil && p.Deployment != nil
 	}
 	if follows {
 		set("follows", actor)
@@ -140,7 +190,15 @@ type slug struct {
 }
 
 type appRun struct {
-	App slug `json:"app"`
+	App struct {
+		slug
+		ID json.Number `json:"id"`
+	} `json:"app"`
+}
+
+// viaApp is a thing that says which app made it with a person's token.
+type viaApp struct {
+	Via slug `json:"performed_via_github_app"`
 }
 
 func first(in ...string) string {

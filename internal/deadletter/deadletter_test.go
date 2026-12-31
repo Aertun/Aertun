@@ -93,13 +93,14 @@ func TestBounds(t *testing.T) {
 
 func TestSecretsAreMaskedAndFilesPrivate(t *testing.T) {
 	s := Store{Dir: t.TempDir()}
-	key := "AKIA" + "IOSFODNN7EXAMPLE"
-	if err := s.Add("aws/cloudtrail", []Refused{{Record: map[string]any{"note": "key " + key + " used"}}}, t0); err != nil {
+	// A key's id is kept, and only an id: a proof asks for a session by it.
+	key, id := "ghp_"+strings.Repeat("a1B2", 9), "AKIA"+"IOSFODNN7EXAMPLE"
+	if err := s.Add("aws/cloudtrail", []Refused{{Record: map[string]any{"note": "key " + key + " used by " + id}}}, t0); err != nil {
 		t.Fatal(err)
 	}
 	var held string
 	s.Replay("aws/cloudtrail", func(e Entry) (bool, error) { held = string(e.Record); return false, nil })
-	if strings.Contains(held, key) || !strings.Contains(held, "[secret]") {
+	if strings.Contains(held, key) || !strings.Contains(held, "[secret] used by "+id) {
 		t.Errorf("held: %s", held)
 	}
 	entries, _ := os.ReadDir(s.Dir)

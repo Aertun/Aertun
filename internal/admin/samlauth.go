@@ -256,7 +256,7 @@ func (s *Server) samlACS(w http.ResponseWriter, r *http.Request, cfg *saml.Confi
 	}
 	fail := func(reason string) {
 		clear()
-		s.audit("signin.saml.refused", "/", map[string]string{"provider": cfg.Name, "why": reason})
+		s.audit("signin.saml.refused", "/", map[string]string{"provider": cfg.Name, "why": reason, "source": sourceOf(r)})
 		s.refuseSignIn(w, r, reason, "")
 	}
 

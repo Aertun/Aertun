@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -368,7 +369,8 @@ func storeRecords(root string, sp *spool.Spool, s source.Source, docs []any,
 	}
 	// Kept once the batch is stored, so a read asked again does not keep
 	// its refusals twice.
-	if derr := deadLetters(root).Add(s.Issuer+"/"+s.Stream, st.refused, now); err == nil {
+	if derr := cmp.Or(deadLetters(root).Begin(now),
+		deadLetters(root).Add(s.Issuer+"/"+s.Stream, st.refused, now)); err == nil {
 		err = derr
 	}
 	return true, err

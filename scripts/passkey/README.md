@@ -13,15 +13,15 @@ the real WebAuthn implementation with a software key behind it — which is the
 tool this exact situation was built for.
 
 ```
-aertun auth grant you admin
-aertun token issue you --principal you --role admin   # keep the token
-AERTUN_TOKEN=$TOKEN aertun serve --addr 127.0.0.1:8802 &
+aertun init --owner you                    # keep the link it prints
+aertun serve --addr 127.0.0.1:8802 &
 
-node scripts/passkey/browsercheck.mjs http://localhost:8802 $TOKEN
+node scripts/passkey/browsercheck.mjs http://localhost:8802 $LINK
 ```
 
-It registers a credential, clears the session, signs back in with the passkey
-alone, and checks the minted session actually authenticates.
+It registers a credential through the link, clears the session, signs in with
+the passkey alone, and checks the minted session actually authenticates. Given
+a session token in place of the link, it registers on the Passkeys screen.
 
 **Use `localhost`, not `127.0.0.1`.** That is not a preference; it is the first
 thing this found.

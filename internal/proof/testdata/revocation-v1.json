@@ -1,0 +1,206 @@
+[
+ {
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+   {
+    "name": "identity/okta:00u1",
+    "digest": {
+     "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    }
+   }
+  ],
+  "predicateType": "https://aertun.github.io/proof/revocation/v1",
+  "predicate": {
+   "verdict": "proven",
+   "claim": "Between 2026-11-10T12:05:00Z and 2026-11-11T12:05:00Z, after okta:00u1 was revoked at 2026-11-10T12:00:00Z, no source this program collects saw it act as okta:00u1, github:dana-ops, and every source that had seen it act in the 7 days before was delivering events throughout.",
+   "author": {},
+   "verifier": {
+    "id": "aertun/revoke",
+    "version": "1",
+    "program": "0.2.1"
+   },
+   "materials": [],
+   "checks": [
+    {
+     "name": "revoked",
+     "passed": true,
+     "detail": "okta:00u1 was revoked at 2026-11-10T12:00:00Z, as the operator declared; what happened in the 5 minutes after it is not counted, for revocations to reach every system and clocks to differ"
+    },
+    {
+     "name": "no-use-after",
+     "passed": true,
+     "detail": "0 use(s) after the grace; 2 attempt(s) were refused or failed, which shows the revocation holding and the credential still being tried"
+    },
+    {
+     "name": "sources-watching",
+     "passed": true,
+     "detail": "1 source(s) had seen it act in the 7 days before: okta/system-log saw it act 40 time(s) before and was quiet in 0 of 24 stretch(es) of 1 hour"
+    }
+   ],
+   "revocation": {
+    "kind": "identity",
+    "name": "okta:00u1",
+    "identities": [
+     "okta:00u1",
+     "github:dana-ops"
+    ],
+    "revoked": "2026-11-10T12:00:00Z",
+    "grace_seconds": 300,
+    "until": "2026-11-11T12:05:00Z",
+    "lookback_seconds": 604800,
+    "stretch_seconds": 3600,
+    "stretches": 24,
+    "sources": [
+     {
+      "source": "okta/system-log",
+      "seen_before": 40,
+      "uses": 0,
+      "refused": 2,
+      "quiet_stretches": 0
+     }
+    ],
+    "uses": 0,
+    "refused": 2,
+    "min_period_seconds": 3600
+   },
+   "verified_at": "2026-11-11T13:00:00Z"
+  }
+ },
+ {
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+   {
+    "name": "identity/okta:00u1",
+    "digest": {
+     "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    }
+   }
+  ],
+  "predicateType": "https://aertun.github.io/proof/revocation/v1",
+  "predicate": {
+   "verdict": "refuted",
+   "claim": "Between 2026-11-10T12:05:00Z and 2026-11-11T12:05:00Z, after okta:00u1 was revoked at 2026-11-10T12:00:00Z, no source this program collects saw it act as okta:00u1, github:dana-ops, and every source that had seen it act in the 7 days before was delivering events throughout.",
+   "author": {},
+   "verifier": {
+    "id": "aertun/revoke",
+    "version": "1",
+    "program": "0.2.1"
+   },
+   "materials": [],
+   "checks": [
+    {
+     "name": "revoked",
+     "passed": true,
+     "detail": "okta:00u1 was revoked at 2026-11-10T12:00:00Z, as the operator declared; what happened in the 5 minutes after it is not counted, for revocations to reach every system and clocks to differ"
+    },
+    {
+     "name": "no-use-after",
+     "passed": false,
+     "detail": "1 use(s) after the grace; 2 attempt(s) were refused or failed, which shows the revocation holding and the credential still being tried",
+     "failures": [
+      "use after revocation: okta/system-log as okta:00u1 at 2026-11-10T15:00:00Z"
+     ]
+    },
+    {
+     "name": "sources-watching",
+     "passed": true,
+     "detail": "1 source(s) had seen it act in the 7 days before: okta/system-log saw it act 40 time(s) before and was quiet in 0 of 24 stretch(es) of 1 hour"
+    }
+   ],
+   "revocation": {
+    "kind": "identity",
+    "name": "okta:00u1",
+    "identities": [
+     "okta:00u1",
+     "github:dana-ops"
+    ],
+    "revoked": "2026-11-10T12:00:00Z",
+    "grace_seconds": 300,
+    "until": "2026-11-11T12:05:00Z",
+    "lookback_seconds": 604800,
+    "stretch_seconds": 3600,
+    "stretches": 24,
+    "sources": [
+     {
+      "source": "okta/system-log",
+      "seen_before": 40,
+      "uses": 1,
+      "refused": 2,
+      "quiet_stretches": 0
+     }
+    ],
+    "uses": 1,
+    "refused": 2,
+    "min_period_seconds": 3600
+   },
+   "verified_at": "2026-11-11T13:00:00Z"
+  }
+ },
+ {
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+   {
+    "name": "identity/okta:00u1",
+    "digest": {
+     "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    }
+   }
+  ],
+  "predicateType": "https://aertun.github.io/proof/revocation/v1",
+  "predicate": {
+   "verdict": "inconclusive",
+   "claim": "Between 2026-11-10T12:05:00Z and 2026-11-11T12:05:00Z, after okta:00u1 was revoked at 2026-11-10T12:00:00Z, no source this program collects saw it act as okta:00u1, github:dana-ops, and every source that had seen it act in the 7 days before was delivering events throughout.",
+   "author": {},
+   "verifier": {
+    "id": "aertun/revoke",
+    "version": "1",
+    "program": "0.2.1"
+   },
+   "materials": [],
+   "checks": [
+    {
+     "name": "revoked",
+     "passed": true,
+     "detail": "okta:00u1 was revoked at 2026-11-10T12:00:00Z, as the operator declared; what happened in the 5 minutes after it is not counted, for revocations to reach every system and clocks to differ"
+    },
+    {
+     "name": "no-use-after",
+     "passed": true,
+     "detail": "0 use(s) after the grace; 2 attempt(s) were refused or failed, which shows the revocation holding and the credential still being tried"
+    },
+    {
+     "name": "sources-watching",
+     "passed": true,
+     "detail": "1 source(s) had seen it act in the 7 days before: okta/system-log saw it act 40 time(s) before and was quiet in 3 of 24 stretch(es) of 1 hour; a source that had seen it act went quiet, so its silence then shows nothing"
+    }
+   ],
+   "revocation": {
+    "kind": "identity",
+    "name": "okta:00u1",
+    "identities": [
+     "okta:00u1",
+     "github:dana-ops"
+    ],
+    "revoked": "2026-11-10T12:00:00Z",
+    "grace_seconds": 300,
+    "until": "2026-11-11T12:05:00Z",
+    "lookback_seconds": 604800,
+    "stretch_seconds": 3600,
+    "stretches": 24,
+    "sources": [
+     {
+      "source": "okta/system-log",
+      "seen_before": 40,
+      "uses": 0,
+      "refused": 2,
+      "quiet_stretches": 3
+     }
+    ],
+    "uses": 0,
+    "refused": 2,
+    "min_period_seconds": 3600
+   },
+   "verified_at": "2026-11-11T13:00:00Z"
+  }
+ }
+]

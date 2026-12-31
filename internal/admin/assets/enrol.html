@@ -29,6 +29,7 @@
     <p id="msg" class="help" role="status"></p>
     <noscript><p class="notice bad">Passkeys are a feature of your browser that a page reaches with JavaScript, so adding one needs it switched on.</p></noscript>
     {{end}}
+    <p class="help">{{template "source" .}}</p>
   </section>
 </main>
 {{if not .Gone}}<script nonce="{{.Nonce}}">

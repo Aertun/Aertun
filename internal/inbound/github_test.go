@@ -19,15 +19,24 @@ func TestWhoAGitHubDeliverySaysActed(t *testing.T) {
 		{"issues", `{"action":"opened","issue":{"title":"my secret plan"}` + from, "Dana", ""},
 		{"workflow_run", `{"action":"requested","workflow_run":{"event":"schedule"}` + from, "Dana", ""},
 		{"workflow_run", `{"action":"completed","workflow_run":{"event":"push"}` + from, "", "Dana"},
-		{"workflow_job", `{"action":"queued"` + from, "", "Dana"},
-		{"check_suite", `{"action":"completed"` + from, "", "Dana"},
-		{"check_suite", `{"action":"rerequested"` + from, "Dana", ""},
+		{"workflow_job", `{"action":"queued","workflow_job":{}` + from, "", "Dana"},
+		{"check_suite", `{"action":"completed","check_suite":{}` + from, "", "Dana"},
+		{"check_suite", `{"action":"rerequested","check_suite":{}` + from, "Dana", ""},
 		{"check_run", `{"action":"completed","check_run":{"app":{"slug":"triage"}}` + from, "triage[bot]", "Dana"},
 		{"check_run", `{"action":"completed","check_run":{"app":null}` + from, "Dana", ""},
 		{"check_run", `{"action":"rerequested","check_run":{"app":{"slug":"triage"}}` + from, "Dana", ""},
-		{"deployment_status", `{"action":"created","workflow_run":null` + from, "Dana", ""},
-		{"deployment_status", `{"action":"created","workflow_run":{"event":"push"}` + from, "", "Dana"},
+		{"deployment_status", `{"action":"created","deployment_status":{},"workflow_run":null` + from, "Dana", ""},
+		{"deployment_status", `{"action":"created","deployment_status":{},"workflow_run":{"event":"push"}` + from, "", "Dana"},
 		{"security_advisory", `{"action":"published"}`, "", ""},
+		// A header changed on the way: what was signed is not a job.
+		{"workflow_job", `{"ref":"refs/heads/main"` + from, "Dana", ""},
+		{"check_suite", `{"ref":"refs/heads/main"` + from, "Dana", ""},
+		{"page_build", `{"ref":"refs/heads/main"` + from, "Dana", ""},
+		{"deployment_status", `{"ref":"refs/heads/main"` + from, "Dana", ""},
+		{"workflow_run", `{"ref":"refs/heads/main"` + from, "Dana", ""},
+		// A run started again is whoever asked's, to its end.
+		{"workflow_run", `{"action":"completed","workflow_run":{"id":9,"run_attempt":2,"run_started_at":"2026-12-30T08:00:00Z","triggering_actor":{"login":"Eve","id":8}}` + from, "Eve", ""},
+		{"workflow_run", `{"action":"completed","workflow_run":{"id":9,"run_attempt":1,"triggering_actor":{"login":"Dana"}}` + from, "", "Dana"},
 	} {
 		h := http.Header{}
 		h.Set("X-GitHub-Event", c.event)
@@ -46,6 +55,37 @@ func TestWhoAGitHubDeliverySaysActed(t *testing.T) {
 		for k, v := range r {
 			if v == "my secret plan" {
 				t.Errorf("what a person wrote was kept as %s", k)
+			}
+		}
+	}
+	for _, c := range []struct {
+		event, body, target string
+		want                map[string]any
+	}{
+		{"workflow_run", `{"action":"in_progress","workflow_run":{"id":9,"run_attempt":2,"run_started_at":"2026-12-30T08:00:00Z","triggering_actor":{"login":"Eve","id":8}}` + from, "organization",
+			map[string]any{"same_act": "run 9 attempt 2", "acted_at": "2026-12-30T08:00:00Z", "actor_id": "8", "hook_repo": nil}},
+		{"workflow_run", `{"action":"in_progress","workflow_run":{"id":9,"run_attempt":2,"run_started_at":"2026-12-31T08:00:00Z","triggering_actor":{"login":"Eve","id":8}}` + from, "",
+			map[string]any{"same_act": "run 9 attempt 2", "acted_at": nil}},
+		{"issue_comment", `{"action":"created","comment":{"performed_via_github_app":{"slug":"triage"}}` + from, "repository",
+			map[string]any{"via": "triage[bot]", "actor": "Dana", "hook_repo": "Acme/shop"}},
+		{"issue_comment", `{"action":"deleted","comment":{"performed_via_github_app":{"slug":"triage"}}` + from, "",
+			map[string]any{"via": nil, "actor": "Dana", "hook_repo": nil}},
+		{"pull_request", `{"action":"closed","pull_request":{"performed_via_github_app":{"slug":"triage"}}` + from, "",
+			map[string]any{"via": nil}},
+		{"check_run", `{"action":"completed","check_run":{"app":{"id":5,"slug":"triage"}}` + from, "", map[string]any{"app_id": "5"}},
+		{"push", `{"repository":{"full_name":"Acme/shop","pushed_at":1798617600}}`, "", map[string]any{"said_at": "2026-12-30T08:00:00Z"}},
+		{"push", `{"repository":{"full_name":"Acme/shop","pushed_at":"2026-12-30T08:00:00Z"}}`, "", map[string]any{"said_at": nil}},
+	} {
+		h := http.Header{}
+		h.Set("X-GitHub-Event", c.event)
+		h.Set("X-GitHub-Hook-Installation-Target-Type", c.target)
+		r, err := GitHubRecord(h, []byte(c.body), time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC))
+		if err != nil {
+			t.Fatalf("%s: %v", c.body, err)
+		}
+		for k, want := range c.want {
+			if r[k] != want {
+				t.Errorf("%s %s: %s is %v, want %v", c.event, c.body, k, r[k], want)
 			}
 		}
 	}

@@ -3,7 +3,11 @@
 
 package audit
 
-import "strings"
+import (
+	"net/url"
+	"regexp"
+	"strings"
+)
 
 // WithoutCredentials is s with every address in it written without the
 // credentials an address can carry: a user and password become "…@", a
@@ -20,12 +24,29 @@ import "strings"
 // as the log. A writer that remembers is one writer; the log is all of them,
 // on every surface.
 //
-// A secret that is the path itself, as in a chat tool's incoming-webhook
-// address, looks like any other path and is the writer's to leave out.
+// It is the second line and not the first. In a sentence, where an address
+// ends and whether "a/b@c" is a password or a person can only be guessed, and
+// a secret that is the path itself, as in a chat tool's incoming-webhook
+// address, looks like any other path. A value known to be an address is
+// written by OnlyWhere.
 //
 // Exported for whatever compares a value with the record of it: the value as
 // the log wrote it is this.
 func WithoutCredentials(s string) string {
+	if strings.Contains(s, `:\/\/`) {
+		// As JSON may write it.
+		s = strings.ReplaceAll(s, `\/`, "/")
+	}
+	s = encoded.ReplaceAllStringFunc(s, func(a string) string {
+		plain, err := url.PathUnescape(a)
+		if err == nil && WithoutCredentials(plain) == plain {
+			return a
+		}
+		return a[:strings.Index(strings.ToUpper(a), "%3A%2F%2F")+len("%3A%2F%2F")] + "…"
+	})
+	s = noScheme.ReplaceAllString(s, "$1…@$2")
+	s = slashes.ReplaceAllString(s, "$1…@")
+	s = named.ReplaceAllString(s, "$1…")
 	if !strings.Contains(s, "://") {
 		return s
 	}
@@ -48,6 +69,23 @@ func WithoutCredentials(s string) string {
 			!anotherFollows(rest[end:]) {
 			end++
 		}
+		// A password with a space or a quote in it ended what was read as
+		// the address: "https://dana:pa" is no host and no port.
+		if host := rest[i+len("://") : end]; !strings.ContainsAny(host, "/?#@") && !hostAndPort(host) {
+			more := rest[end:]
+			if j := strings.IndexAny(more, "\r\n"); j >= 0 {
+				more = more[:j]
+			}
+			if j := strings.Index(more, "://"); j >= 0 {
+				more = more[:j]
+			}
+			if at := strings.LastIndexByte(more, '@'); at >= 0 {
+				end += at + 1
+				for end < len(rest) && !endsAddress(rest[end]) && !(quoted && rest[end] == '\'') {
+					end++
+				}
+			}
+		}
 		b.WriteString(rest[:start])
 		b.WriteString(addressWithoutCredentials(rest[start:end], i-start))
 		rest = rest[end:]
@@ -67,7 +105,8 @@ func addressWithoutCredentials(a string, sep int) string {
 	}
 	if at := strings.LastIndexByte(host, '@'); at >= 0 {
 		host = "…" + host[at:]
-	} else if at := strings.LastIndexByte(tail, '@'); at >= 0 && !hostAndPort(host) {
+	} else if at := strings.LastIndexByte(tail, '@'); at >= 0 && (!hostAndPort(host) ||
+		at > 0 && tail[at-1] != '/' && !strings.HasPrefix(tail[at:], "@sha256:") && !wellKnown(host)) {
 		// A password with a "/", a "?" or a "#" in it, typed as it is,
 		// ends what was read as the host early: "user:pa" of
 		// "https://user:pa/ss@host/", which is no host and no port. Up to
@@ -81,11 +120,66 @@ func addressWithoutCredentials(a string, sep int) string {
 		} else {
 			host, tail = host+tail, ""
 		}
+	} else if !hostAndPort(host) {
+		host = "…"
+	}
+	if i := strings.IndexByte(tail, ';'); i >= 0 && strings.Contains(tail[i:], "=") && !strings.ContainsAny(tail[:i], "?#") {
+		// A path's own parameters (RFC 3986, 3.3).
+		return head + host + tail[:i+1] + "…"
 	}
 	if i := strings.IndexAny(tail, "?#"); i >= 0 && i+1 < len(tail) {
 		tail = tail[:i+1] + "…"
 	}
 	return head + host + tail
+}
+
+var (
+	// encoded is an address written into another, or into a form.
+	encoded = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*%3A%2F%2F[^\s"'<>&]+`)
+	// noScheme is user:password@host with a port and no scheme, and slashes
+	// one with no more than two slashes before it. With neither it reads
+	// like one of this program's own names, issuer:person@example.com.
+	noScheme = regexp.MustCompile(`((?:^|[\s"'=(,]))[^\s:/@"'=(,]+:[^\s@/][^\s@]*@([A-Za-z0-9.-]+:[0-9]{1,5}(?:[^0-9A-Za-z]|$))`)
+	slashes  = regexp.MustCompile(`((?:^|[\s"'=(,])//)[^\s:/@]+:[^\s@]+@`)
+	// named is a parameter that says it is a secret, wherever it stands.
+	named = regexp.MustCompile(`(?i)((?:[?&;](?:[a-z_-]*(?:token|secret|password|passwd|signature)|api_?key|sig)|\s(?:password|passwd))=)[^\s&;"'<>]+`)
+)
+
+// wellKnown is whether a host is one the internet would know, or this machine:
+// "t0ken" of "https://t0ken/x@example.com" is not.
+func wellKnown(host string) bool {
+	name, port, _ := strings.Cut(host, ":")
+	return strings.HasPrefix(host, "[") || name == "localhost" || strings.Contains(name, ".") && port == ""
+}
+
+// OnlyWhere is a value known to be an address, or a list of them each with
+// something after a bar, as the log may hold it: the scheme and the host.
+// What a sentence only allows guessing is known here, so everything else is
+// left out, and all of it when it does not read as an address.
+func OnlyWhere(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return s
+	}
+	var out []string
+	for _, one := range strings.Split(s, ",") {
+		one = strings.TrimSpace(one)
+		u, err := url.Parse(one)
+		if err != nil || u.Scheme == "" || u.Host == "" || !hostAndPort(u.Host) ||
+			strings.ContainsAny(u.Path+u.Host, "@") || strings.ContainsAny(one, " \t\r\n") {
+			out = append(out, "…")
+			continue
+		}
+		at := u.Scheme + "://"
+		if u.User != nil {
+			at += "…@"
+		}
+		at += u.Host
+		if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
+			at += "/…"
+		}
+		out = append(out, at)
+	}
+	return strings.Join(out, ", ")
 }
 
 // hostAndPort reports whether s can be a host with an optional port: its

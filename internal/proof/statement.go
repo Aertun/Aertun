@@ -351,7 +351,7 @@ func (s *Statement) validateEvidence() error {
 			return fmt.Errorf("an evidence proof carries its claims' outcomes and no other evidence")
 		}
 		return p.Citations.validate(s)
-	case PredicateRevocation:
+	case PredicateRevocation, PredicateRevocationV1:
 		if p.Revocation == nil || kinds != 1 {
 			return fmt.Errorf("a revocation proof carries revocation evidence and no other")
 		}
