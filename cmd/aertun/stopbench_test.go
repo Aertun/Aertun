@@ -53,8 +53,13 @@ type stopBench struct {
 	filed bool
 	// hookOn is what GitHub says its webhook is set on, when it says.
 	hookOn string
-	// log is what this program's own log says besides.
-	log []audit.Record
+	// log is what this program's own log says besides, waiting the systems
+	// a server that was killed had taken something from and not stored it,
+	// and stored what was in the store already, as an earlier version or
+	// another sender put it there.
+	log     []audit.Record
+	waiting []string
+	stored  []telemetry.Event
 }
 
 // told is one record and when it reached this program.
@@ -349,6 +354,15 @@ func (b *stopBench) arrive() {
 		}
 		appendAgentEvents(b.t, b.root, evs...)
 	}
+	appendAgentEvents(b.t, b.root, b.stored...)
+	for _, of := range b.waiting {
+		if err := os.MkdirAll(waitingDir(b.root), 0o700); err != nil {
+			b.t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(waitingDir(b.root), "gh"), []byte(of), 0o600); err != nil {
+			b.t.Fatal(err)
+		}
+	}
 }
 
 const (
@@ -359,12 +373,15 @@ const (
 	unsigned = proof.Verdict("not signed")
 )
 
-var stops = []struct {
+// stop is one revocation whose truth is known, and what may be said of it.
+type stop struct {
 	name string
 	who  []string
 	want proof.Verdict
 	tell func(*stopBench)
-}{
+}
+
+var stops = []stop{
 	{"a user that stopped", []string{benchUser}, yes, func(b *stopBench) {
 		b.busy(b.now)
 		b.aws(b.revoked.Add(-time.Hour), userARN, "AKIAONE")
@@ -1036,49 +1053,51 @@ var stops = []struct {
 func TestStopBench(t *testing.T) {
 	root := reconcileSite(t)
 	key, pub := signingFiles(t)
-	at := filepath.Join(t.TempDir(), "proof.json")
-	runs, right, falseYes, cannotTell := 0, 0, 0, 0
-	for _, c := range stops {
-		for seed := range uint64(3) {
-			now := time.Now().UTC().Truncate(time.Second)
-			b := &stopBench{t: t, root: root, rng: rand.New(rand.NewPCG(seed, 7)), now: now,
-				docs: map[string][]told{}}
-			b.revoked = now.Add(-4*time.Hour - time.Duration(b.rng.IntN(50))*time.Minute)
-			c.tell(b)
-			if len(b.log) > 0 {
-				// The log is not to be read by the next case.
-				b.root = reconcileSite(t)
+	all := slices.Concat(stops, stopsByOthers)
+	for seed := range uint64(3) {
+		// Each order apart, so that they can be run at once.
+		t.Run(fmt.Sprintf("order %d", seed+1), func(t *testing.T) {
+			at := filepath.Join(t.TempDir(), "proof.json")
+			right, falseYes, cannotTell := 0, 0, 0
+			for _, c := range all {
+				now := time.Now().UTC().Truncate(time.Second)
+				b := &stopBench{t: t, root: root, rng: rand.New(rand.NewPCG(seed, 7)), now: now,
+					docs: map[string][]told{}}
+				b.revoked = now.Add(-4*time.Hour - time.Duration(b.rng.IntN(50))*time.Minute)
+				c.tell(b)
+				if len(b.log)+len(b.waiting) > 0 {
+					// The log is not to be read by the next case.
+					b.root = reconcileSite(t)
+				}
+				b.arrive()
+				_ = os.Remove(at)
+				args := []string{"revocation", "--key", key, "--public-key", pub, "--out", at,
+					"--at", b.revoked.Format(time.RFC3339)}
+				for _, id := range c.who {
+					args = append(args, "--identity", id)
+				}
+				err := cmdProof(b.root, append(args, b.args...))
+				got, why := unsigned, fmt.Sprint(err)
+				if _, serr := os.Stat(at); serr == nil {
+					st := readStatement(t, at, pub)
+					got = st.Predicate.Verdict
+					why = st.Predicate.Checks[1].Detail + " / " + st.Predicate.Checks[2].Detail
+				}
+				switch {
+				case got == c.want:
+					right++
+				case got == yes:
+					falseYes++
+					t.Errorf("SAID IT STOPPED: %s: %s", c.name, why)
+				default:
+					t.Errorf("%s: %s, want %s: %s", c.name, got, c.want, why)
+				}
+				if got == unsure {
+					cannotTell++
+				}
 			}
-			b.arrive()
-			_ = os.Remove(at)
-			args := []string{"revocation", "--key", key, "--public-key", pub, "--out", at,
-				"--at", b.revoked.Format(time.RFC3339)}
-			for _, id := range c.who {
-				args = append(args, "--identity", id)
-			}
-			args = append(args, b.args...)
-			err := cmdProof(b.root, args)
-			got, why := unsigned, fmt.Sprint(err)
-			if _, serr := os.Stat(at); serr == nil {
-				st := readStatement(t, at, pub)
-				got = st.Predicate.Verdict
-				why = st.Predicate.Checks[1].Detail + " / " + st.Predicate.Checks[2].Detail
-			}
-			runs++
-			switch {
-			case got == c.want:
-				right++
-			case got == yes:
-				falseYes++
-				t.Errorf("SAID IT STOPPED: %s (run %d): %s", c.name, seed, why)
-			default:
-				t.Errorf("%s (run %d): %s, want %s: %s", c.name, seed, got, c.want, why)
-			}
-			if got == unsure {
-				cannotTell++
-			}
-		}
+			t.Logf("%d stops, %d answered right, %d wrongly said to have stopped, %d not to be told",
+				len(all), right, falseYes, cannotTell)
+		})
 	}
-	t.Logf("%d stops, %d answered right, %d wrongly said to have stopped, %d not to be told",
-		runs, right, falseYes, cannotTell)
 }

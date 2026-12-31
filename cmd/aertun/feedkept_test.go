@@ -299,4 +299,14 @@ func TestDeliveriesThatBreakOffAreCountedOnceAMinute(t *testing.T) {
 	if g.lost() != 2 {
 		t.Errorf("%d not kept a minute later", g.lost())
 	}
+	// Okta sends an event hook once more at the most.
+	if _, _, err := makeFeed(g.root, "okta", "ok", nil, "boss"); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	g.inb.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/feeds/ok", iotest.ErrReader(io.ErrUnexpectedEOF)))
+	_, gone, err := deadLetters(g.root).Unsettled("okta/system", now.Add(-time.Minute), now.Add(time.Minute), func(string) bool { return true })
+	if w.Code != http.StatusBadRequest || gone != 1 || err != nil {
+		t.Errorf("Okta's was answered %d, and %d counted: %v", w.Code, gone, err)
+	}
 }

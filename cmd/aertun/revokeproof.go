@@ -207,14 +207,6 @@ func proofRevocation(root string, args []string) error {
 	}
 	// A proof that ends before a use says so in what it signs.
 	in.Later, _ = seen.after(win.Until)
-	in.Opened = in.Revoked.Add(-proof.RevocationOpenedSince)
-	if seen.oldest.After(in.Opened) {
-		// The records here go back no further.
-		in.Opened = seen.oldest
-	}
-	if !in.Opened.Before(in.Revoked) {
-		in.Opened = time.Time{}
-	}
 	if !win.From().Before(win.Until) {
 		return fmt.Errorf("it is too early to say: the grace ends at %s, and records of these "+
 			"identities are here only up to %s. Ask again an hour or more after the grace",
@@ -245,6 +237,7 @@ func proofRevocation(root string, args []string) error {
 	if err != nil {
 		return err
 	}
+	in.Opened = seen.opened()
 	if len(in.Sources) > proof.MaxRevocationSources {
 		return fmt.Errorf("%d sources saw these identities; a proof lists at most %d — watch "+
 			"fewer identities", len(in.Sources), proof.MaxRevocationSources)

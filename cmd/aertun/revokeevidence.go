@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,8 +47,9 @@ type act struct {
 	// unclear is that the record does not say whether it acted.
 	unclear bool
 	// what is what was asked for, when it was refused for want of a
-	// permission rather than of a credential.
-	what string
+	// permission rather than of a credential, and request the one request
+	// that several records are of.
+	what, request string
 	// sent is the delivery that brought it and what it said, and body only
 	// the second, for a source that may send one again.
 	sent, body string
@@ -100,7 +102,11 @@ type revokeEvidence struct {
 	on       map[string]owner
 	others   map[string]bool
 	sessions map[string][]opening
-	// oldest is the first record held of one of the identities' systems.
+	// passwords are the ones they had set for another IAM user, by who that
+	// is, and until when one of them opened anything.
+	passwords map[string][]opening
+	// oldest is from when what an identity opened in AWS is known: the first
+	// record held of it, or the last that was turned away and not kept.
 	oldest time.Time
 	// hints are what the operator can do about what is unclear, and notes
 	// what they should know whatever the verdict.
@@ -171,6 +177,8 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 	// not say who, and saidWho the runs whose does.
 	var reruns []act
 	saidWho := map[string]bool{}
+	// answered are the requests whose answer is recorded.
+	answered := map[string]bool{}
 	var sent []delivery
 	err = sp.Range(from, to, func(e telemetry.Event) error {
 		// The store's copies of this program's own log are read from the
@@ -208,6 +216,11 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 		up := e.Received.Add(-mapped[e.Source].Lateness)
 		if filed[e.Source] {
 			up = e.Time
+		} else if e.Time.Before(up) {
+			// A log running later than it usually does is here only up to
+			// about the record that came, and what is from just before that
+			// one may still be on its way.
+			up = e.Time.Add(-mapped[e.Source].Lateness)
 		}
 		if up.After(g.read[from]) {
 			g.read[from] = up
@@ -222,7 +235,14 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 		if e.Raw["event"] == "workflow_run" {
 			saidWho[from+" "+e.Raw["same_act"]] = true
 		}
-		if id, ok := wa.Watched("github:" + e.Raw["follows"]); ok && e.Raw["rerun"] != "" && !acted {
+		request := ""
+		if e.Raw["same_act"] != "" && e.Raw["event"] == "" {
+			// A request is recorded as it comes in and again as it is
+			// answered, under one id and one time.
+			request = from + " " + e.Raw["same_act"] + " " + e.Time.Format(time.RFC3339Nano)
+			answered[request] = answered[request] || said != wasNotSaid
+		}
+		if id, ok := wa.Watched("github:" + e.Raw["follows"]); ok && e.Raw["rerun"] != "" && !acted && !e.Time.Before(win.From()) {
 			reruns = append(reruns, act{source: from, id: id, at: e.Time, unclear: true, sent: e.Raw["rerun"], body: e.Raw["rerun"]})
 			return nil
 		}
@@ -233,7 +253,9 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 				role, e.Time.Format(time.RFC3339), cmp.Or(actor, "somebody"))
 		}
 		if !acted && said != wasNobody {
-			if o, ok := g.sameSession(e); ok && !e.Time.Before(win.From()) {
+			if o, ok := g.sameSession(e); ok && e.Time.Before(win.From()) {
+				g.followed = append(g.followed, from)
+			} else if ok {
 				g.acts = append(g.acts, act{source: from, id: o.id, by: actor, at: e.Time, unclear: true})
 				g.hint("%s, a session of the name %s had opened, was at work at %s with a key nothing here saw "+
 					"being given out: it may be the same session taken to the console", actor, o.id, e.Time.Format(time.RFC3339))
@@ -244,14 +266,23 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 			return nil
 		}
 		at := e.Time
-		if t, err := time.Parse(time.RFC3339, e.Raw["acted_at"]); err == nil {
+		began := e.Raw["acted_at"]
+		if e.Raw["action"] == runEnded {
+			began = e.Raw["started_at"]
+		}
+		if t, err := time.Parse(time.RFC3339, began); err == nil {
 			at = t
 		}
 		if whose.shared {
 			// The credential of somebody else that it made: their own work
 			// before the stop, and nobody's to name after it. One refused
 			// for want of a permission works.
-			if said == wasRefused || at.Before(win.From()) {
+			if said == wasRefused {
+				return nil
+			}
+			if at.Before(win.From()) {
+				// Where it was at work has to have been heard since.
+				g.followed = append(g.followed, from)
 				return nil
 			}
 			said = wasNotSaid
@@ -262,7 +293,7 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 			// Sent again long after: it says itself that it happened before.
 			said = wasNotSaid
 		}
-		a := act{source: from, id: whose.id, at: at, refused: said == wasRefused || said == wasDenied, unclear: said == wasNotSaid,
+		a := act{source: from, id: whose.id, at: at, request: request, refused: said == wasRefused || said == wasDenied, unclear: said == wasNotSaid,
 			sent: id, body: e.Raw["sha256"], signin: e.Actor.Issuer == "aws" && e.Message == "ConsoleLogin"}
 		if !revoke.Same(actor, whose.id) && revoke.Principal(actor) != whose.id {
 			a.by = actor
@@ -276,9 +307,10 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 			g.lost = append(g.lost, from)
 			g.hint("the mapping %s keeps no eventName, so sessions opened there cannot be followed: use aws/cloudtrail", e.Source)
 		}
-		// The same thing asked of the same place: a rule that bars a region
-		// or a namespace refuses there what is let in everywhere else.
-		what := strings.Join([]string{whose.id, from, e.Target.Value, e.Message, e.Raw["request"]}, " ")
+		// The same thing asked of the same place by the same caller: a rule
+		// that bars a region or a namespace refuses there what is let in
+		// everywhere else, and a session may do less than whoever opened it.
+		what := strings.Join([]string{caller(e, whose.id), from, e.Target.Value, e.Message, e.Raw["request"]}, " ")
 		switch before := at.Before(win.Revoked); {
 		case said == wasDenied:
 			a.what = what
@@ -300,6 +332,7 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 	if err != nil {
 		return nil, err
 	}
+	g.acts = slices.DeleteFunc(g.acts, func(a act) bool { return a.unclear && a.request != "" && answered[a.request] })
 	// Being refused something it could do before shows the revocation
 	// holding. Being refused something it never could shows a credential
 	// that still signs in.
@@ -334,7 +367,25 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 		}
 	}
 	slices.Sort(g.followed)
+	g.followed = slices.Compact(g.followed)
 	return g, nil
+}
+
+// caller is who asked, as far as what they may do goes. An IAM user's keys
+// may all do the same, and the sessions made from them less. A role's
+// sessions may each have been given less than the role has, except the ones
+// IAM Identity Center opens, which go by the person's name.
+func caller(e telemetry.Event, whose string) string {
+	who, key := strings.ToLower(e.Actor.Value), e.Raw["key_id"]
+	switch {
+	case e.Actor.Issuer != "aws":
+		return whose
+	case strings.HasPrefix(e.Raw["user_id"], "AIDA") || strings.Contains(who, ":user/"):
+		return whose + " " + key[:min(len(key), 4)]
+	case strings.Contains(who, ":assumed-role/awsreservedsso_"):
+		return who
+	}
+	return who + " " + key
 }
 
 // sentAgain settles what was delivered more than once. A delivery sent again
@@ -391,12 +442,43 @@ func (g *revokeEvidence) sameSession(e telemetry.Event) (owner, bool) {
 	if e.Actor.Issuer != "aws" || g.others[e.Raw["key_id"]] {
 		return owner{}, false
 	}
-	for _, o := range g.sessions[strings.ToLower(e.Actor.Value)] {
+	// Switching role is recorded under the new one's name.
+	for _, o := range append(g.sessions[strings.ToLower(e.Raw["switched_from"])], g.sessions[strings.ToLower(e.Actor.Value)]...) {
 		if !e.Time.Before(o.at) && e.Time.Before(o.at.Add(longestSession)) {
 			return owner{id: o.by}, true
 		}
 	}
 	return owner{}, false
+}
+
+// maker is whose a credential is that was handed out: an identity's that is
+// watched, or that of somebody working with what one had made or left open.
+func (g *revokeEvidence) maker(wa *revoke.Watch, e telemetry.Event, by string) (owner, bool) {
+	if o, ok := g.whose(wa, e, by); ok {
+		return o, true
+	}
+	if o, ok := g.sameSession(e); ok {
+		return owner{id: o.id, shared: true}, true
+	}
+	// At work in the console, as a user whose password it had set.
+	if key := e.Raw["key_id"]; e.Actor.Issuer == "aws" && !strings.HasPrefix(key, "AKIA") && !g.others[key] {
+		user := e.Raw["recipientAccountId"] + "/" + userName(cmp.Or(e.Raw["switched_from"], e.Actor.Value))
+		for _, p := range g.passwords[user] {
+			if !e.Time.Before(p.at) && (p.until.IsZero() || e.Time.Before(p.until)) {
+				return owner{id: p.by, shared: true}, true
+			}
+		}
+	}
+	return owner{}, false
+}
+
+// userName is the name of an IAM user's ARN, and nothing for anybody else's.
+func userName(arn string) string {
+	_, name, ok := strings.Cut(strings.ToLower(arn), ":user/")
+	if !ok {
+		return ""
+	}
+	return name[strings.LastIndex(name, "/")+1:]
 }
 
 // samePerson says when somebody whose one IAM Identity Center session is
@@ -591,7 +673,7 @@ func (g *revokeEvidence) weigh(root string, win revoke.Window, events []audit.Ev
 			// that runs ahead.
 			wa.Unclear(a.source, 1)
 		default:
-			wa.EventBy(a.source, a.id, a.by, a.at, a.refused || a.unclear)
+			wa.EventBy(a.source, a.id, a.by, a.at, a.refused)
 		}
 	}
 	for s, stretches := range g.heard {
@@ -668,8 +750,19 @@ func became(e telemetry.Event) outcome {
 			return wasNotSaid
 		}
 		return wasLetIn
-	case e.Disposition == telemetry.DispositionBlocked:
+	case e.Disposition == telemetry.DispositionBlocked,
+		// A request recorded as it came in, before it was answered.
+		e.Actor.Issuer == "kubernetes" && e.Raw["code"] == "",
+		// Okta asking for more of whoever typed the name.
+		e.Actor.Issuer == "okta" && e.Raw["result"] != "" && !slices.Contains(oktaSays, strings.ToUpper(e.Raw["result"])),
+		setOff(e):
 		return wasNotSaid
+	case e.Raw["action"] == runEnded && (e.Raw["started_at"] == "" || e.Raw["run_attempt"] != "1"),
+		e.Raw["action"] == "workflows.prepared_workflow_job":
+		// GitHub's audit log names whoever began a run beside each thing the
+		// run does. What they did is begin it, and starting one again has a
+		// record of its own.
+		return wasNobody
 	case e.Disposition != telemetry.DispositionFailed:
 		return wasLetIn
 	case e.Actor.Issuer == "entra" && e.Class == telemetry.ClassAuthentication:
@@ -711,6 +804,23 @@ var (
 	entraStranger = []string{"50034", "50053", "50126"}
 )
 
+// runEnded and runBegan are what GitHub's audit log calls a run's two ends.
+const (
+	runBegan = "workflows.created_workflow_run"
+	runEnded = "workflows.completed_workflow_run"
+)
+
+// setOff reports whether a record is of a run that another one's end set off,
+// in the name of whoever began the first, which may have been long before.
+func setOff(e telemetry.Event) bool {
+	_, attempt, _ := strings.Cut(e.Raw["same_act"], " attempt ")
+	return e.Raw["trigger"] == "workflow_run" && (e.Raw["event"] == "workflow_run" && (attempt == "" || attempt == "1") ||
+		e.Raw["action"] == runBegan || e.Raw["action"] == runEnded)
+}
+
+// oktaSays are the results that say whether somebody was let in.
+var oktaSays = []string{"SUCCESS", "ALLOW", "FAILURE", "DENY"}
+
 // What an AWS error code holds, in any service's spelling, when the caller
 // was known and turned away, and when the credential was. Of 300 errors in
 // one published trail, 60 were one of these; the rest came from calls that
@@ -734,6 +844,7 @@ var (
 // whoever made it. One of those not taken back is lost.
 var openers = map[string]bool{
 	"AssumeRole": true, "AssumeRoot": true, "GetFederationToken": true, "GetSessionToken": true, "SwitchRole": true,
+	"GetRoleCredentials": true, "Federate": true,
 	"CreateAccessKey": false, "UpdateAccessKey": false, "CreateLoginProfile": false, "UpdateLoginProfile": false,
 	"CreateServiceSpecificCredential": false, "ResetServiceSpecificCredential": false, "UpdateServiceSpecificCredential": false,
 	"UploadSSHPublicKey": false, "UpdateSSHPublicKey": false,
@@ -757,11 +868,66 @@ var besideIt = map[string]bool{"hook.guarded": true, "proxy.call": true}
 
 // longestSession is the longest an AWS session lasts: a federated user's.
 // signedInFor is the longest a sign-in to the console does, whatever becomes
-// of the password it was made with.
+// of the password it was made with, and a session of IAM Identity Center or a
+// token Google gives for a service account.
 const (
 	longestSession = 36 * time.Hour
 	signedInFor    = 12 * time.Hour
 )
+
+// lasts is how long what a call hands out works, and zero when it does not
+// end by itself.
+func lasts(name string) time.Duration {
+	switch {
+	case name == "GetRoleCredentials" || name == "Federate" || name == "SwitchRole" || name == gcpToken:
+		return signedInFor
+	case openers[name]:
+		return longestSession
+	}
+	return 0
+}
+
+// gcpToken is any of the calls that get a token of a service account.
+const gcpToken = "a token for a service account"
+
+// lying reads a record of a credential that lies about under a name of its
+// own, which no record of its use carries: a deploy key, a service account's
+// key or token, a certificate. what says what it is, id is what the record
+// that deletes it names it by, if any does, and gone is that this is that one.
+func lying(e telemetry.Event) (what, id string, gone, ok bool) {
+	action, did := e.Raw["action"], strings.ToLower(e.Message)
+	switch {
+	case e.Disposition == telemetry.DispositionFailed:
+	case e.Actor.Issuer == "github" && e.Raw["deploy_key"] != "":
+		id = e.Raw["deploy_key"]
+		return "deploy key " + id + " for " + cmp.Or(e.Raw["repo"], "a repository"), "deploy key " + id, action == "deleted", true
+	case e.Actor.Issuer == "github" && (action == "public_key.create" || action == "public_key.delete"):
+		if e.Raw["repo"] == "" && strings.EqualFold(e.Raw["user"], e.Actor.Value) {
+			break // a key of its own, whose use is recorded as its own
+		}
+		if f := e.Raw["fingerprint"]; f != "" {
+			id = "public key " + f
+		}
+		return "a deploy key for " + cmp.Or(e.Raw["repo"], "a repository"), id, action == "public_key.delete", true
+	case e.Actor.Issuer == "gcp" && strings.HasSuffix(did, "serviceaccountkey"):
+		if _, key, ok := strings.Cut(cmp.Or(e.Raw["made_name"], e.Target.Value), "/keys/"); ok {
+			id = "service account key " + key
+		}
+		return "a key for " + cmp.Or(e.Target.Value, "a service account"), id, strings.HasSuffix(did, "deleteserviceaccountkey"),
+			!strings.HasSuffix(did, "getserviceaccountkey") && !strings.HasSuffix(did, "disableserviceaccountkey")
+	case e.Actor.Issuer == "gcp" && slices.ContainsFunc([]string{"generateaccesstoken", "generateidtoken", "signjwt", "signblob"},
+		func(call string) bool { return strings.HasSuffix(did, call) }):
+		return gcpToken, "", false, true
+	case e.Actor.Issuer == "kubernetes" && e.Raw["resource"] == "serviceaccounts":
+		id = "service account " + e.Raw["namespace"] + "/" + e.Raw["name"]
+		// Which part of it was asked for was not kept before 0.2.2.
+		made := did == "create" && (e.Raw["subresource"] == "token" || e.Raw["request"] == "")
+		return "a token for " + id, id, did == "delete", made || did == "delete"
+	case e.Actor.Issuer == "kubernetes" && e.Raw["resource"] == "certificatesigningrequests" && did == "create":
+		return "a certificate it asked for", "", false, true
+	}
+	return "", "", false, false
+}
 
 // opening is one credential being handed out.
 type opening struct {
@@ -776,12 +942,14 @@ type opening struct {
 	// user is the IAM user it is for, with its account, when it is another
 	// than whoever made it.
 	user string
-	// deployKey is the id of a deploy key, which no record of its use
-	// carries, and credential one of credentialIDs.
-	deployKey, credential string
+	// credential is one of credentialIDs, and what and lies say what lying
+	// found.
+	credential, what, lies string
 	// session is the name AWS gives the session it opened.
 	session string
 	at      time.Time
+	// until is when a password somebody had was no use any more.
+	until time.Time
 }
 
 // lasting are the ids an actor keeps when its name is changed: an IAM user's,
@@ -814,16 +982,20 @@ func lasting(e telemetry.Event) []string {
 // days back whatever the lookback, because a key outlives the quiet that
 // follows making it.
 func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.Watch) error {
-	g.on, g.others, g.sessions = map[string]owner{}, map[string]bool{}, map[string][]opening{}
-	var opened, undone []opening
+	g.on, g.others, g.sessions, g.passwords = map[string]owner{}, map[string]bool{}, map[string][]opening{}, map[string][]opening{}
+	// undone are the credentials taken back, revived the ones turned on
+	// again, and renamed the IAM users given another name.
+	var opened, undone, revived, renamed []opening
 	deleted := map[string]time.Time{}
+	lastingID := map[string]bool{}
 	err := sp.Range(from, to, func(e telemetry.Event) error {
 		by := e.Actor.Issuer + ":" + e.Actor.Value
-		if g.theirs(e.Source) && (g.oldest.IsZero() || e.Time.Before(g.oldest)) {
+		if strings.HasPrefix(e.Source, "aws/") && (g.oldest.IsZero() || e.Time.Before(g.oldest)) {
 			g.oldest = e.Time
 		}
 		if id, ok := wa.Watched(by); ok {
 			ids := lasting(e)
+			lastingID[id] = lastingID[id] || len(ids) > 0
 			if len(ids) == 2 && e.Actor.Issuer == "aws" && !strings.Contains(id, ":role/") {
 				// One person's session of a role they share is not the role.
 				ids = ids[:1]
@@ -832,11 +1004,11 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 				g.on[k] = owner{id: id}
 			}
 		}
-		if key := e.Raw["deploy_key"]; e.Actor.Issuer == "github" && key != "" {
-			if e.Raw["action"] != "deleted" {
-				opened = append(opened, opening{who: e, by: by, name: "deploy_key", deployKey: key, place: place(e), at: e.Time})
-			} else if at, ok := deleted[key]; !ok || e.Time.Before(at) {
-				deleted[key] = e.Time
+		if what, id, gone, ok := lying(e); ok {
+			if !gone {
+				opened = append(opened, opening{who: e, by: by, name: what, what: what, lies: id, place: place(e), at: e.Time})
+			} else if at, ok := deleted[id]; id != "" && (!ok || e.Time.Before(at)) {
+				deleted[id] = e.Time
 			}
 			return nil
 		}
@@ -860,6 +1032,7 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 				undone = append(undone, o)
 				return nil
 			}
+			revived = append(revived, o)
 			if o.name == "UpdateAccessKey" {
 				o.key = e.Raw["named_key"]
 			}
@@ -871,15 +1044,15 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 				o.account = account
 			}
 		}
-		self := ""
-		if _, name, ok := strings.Cut(e.Actor.Value, ":user/"); ok {
-			self = strings.ToLower(name[strings.LastIndex(name, "/")+1:])
-		}
+		self := userName(e.Actor.Value)
 		target := cmp.Or(strings.ToLower(e.Raw["made_for"]), self)
 		if target != self || e.Raw["request"] == "" {
 			// A record from before what was asked was kept does not say whose
 			// it was.
 			o.user = account + "/" + cmp.Or(target, "unknown")
+		}
+		if o.name == "UpdateUser" {
+			renamed = append(renamed, opening{user: account + "/" + strings.ToLower(e.Raw["made_for"]), place: o.place, at: o.at})
 		}
 		if slices.Contains(takesBack, o.name) {
 			back := o
@@ -889,7 +1062,7 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 		if o.key == "" && !opens || !openers[o.name] && o.key == "" && o.user == "" {
 			return nil
 		}
-		if f := strings.Split(e.Raw["made_role"], ":"); len(f) == 6 && f[4] != account {
+		if f := strings.Split(cmp.Or(e.Raw["made_role"], e.Raw["asked_role"]), ":"); len(f) == 6 && f[4] != account {
 			o.account = f[4]
 		}
 		if in := e.Raw["made_in"]; in != "" {
@@ -912,52 +1085,93 @@ func (g *revokeEvidence) follow(sp *spool.Spool, from, to time.Time, wa *revoke.
 		}
 	}
 	// A session may open another, and the records come in any order.
+	made := make([]owner, len(opened))
 	for grew := true; grew; {
 		grew = false
-		for _, o := range opened {
-			if o.key == "" {
+		for i, o := range opened {
+			if made[i].id != "" {
 				continue
 			}
-			whose, ok := g.whose(wa, o.who, o.by)
-			if _, known := g.on[o.key]; ok && !known {
+			whose, ok := g.maker(wa, o.who, o.by)
+			if !ok {
+				continue
+			}
+			made[i], grew = whose, true
+			if o.session != "" {
+				g.sessions[o.session] = append(g.sessions[o.session], opening{by: whose.id, at: o.at})
+			}
+			if strings.HasSuffix(o.name, "LoginProfile") && o.user != "" {
+				p := opening{by: whose.id, at: o.at}
+				for _, u := range undone {
+					if end := u.at.Add(signedInFor); u.user == o.user && u.at.After(o.at) && (p.until.IsZero() || end.Before(p.until)) &&
+						(u.name == "DeleteUser" || strings.HasSuffix(u.name, "LoginProfile")) {
+						p.until = end
+					}
+				}
+				g.passwords[o.user] = append(g.passwords[o.user], p)
+			}
+			if _, known := g.on[o.key]; o.key != "" && !known {
 				whose.shared = whose.shared || !openers[o.name] && o.who.Raw["made_session"] == ""
-				g.on[o.key], grew = whose, true
+				g.on[o.key] = whose
 				delete(g.others, o.key)
 			}
 		}
 	}
-	for _, o := range opened {
-		whose, ok := g.whose(wa, o.who, o.by)
-		over := openers[o.name] && o.at.Add(longestSession).Before(g.win.From())
-		if !ok || over || !proof.ValidSource(o.place) {
+	for i, o := range opened {
+		whose, ends := made[i], lasts(o.name)
+		over := ends > 0 && o.at.Add(ends).Before(g.win.From())
+		if o.name == "SwitchRole" && o.who.Raw["switched_from"] == "" && !over && proof.ValidSource(o.place) &&
+			slices.ContainsFunc(g.watched, func(id string) bool { return strings.HasPrefix(id, "aws:") }) {
+			g.lost = append(g.lost, o.place)
+			g.hint("somebody switched to %s in the console at %s, and the record, which an earlier version stored, does "+
+				"not say who: ask about the time from twelve hours after", o.by, o.at.Format(time.RFC3339))
 			continue
 		}
-		if o.session != "" {
-			g.sessions[o.session] = append(g.sessions[o.session], opening{by: whose.id, at: o.at})
+		if whose.id == "" || over || !proof.ValidSource(o.place) {
+			continue
 		}
-		if at, gone := deleted[o.deployKey]; o.deployKey != "" && gone && at.Before(g.win.From()) {
+		if at, gone := deleted[o.lies]; o.lies != "" && gone && at.Before(g.win.From()) {
 			continue
 		}
 		if o.account != "" {
 			g.leads[o.account] = o.place
 		}
 		if o.key != "" || o.session != "" || slices.ContainsFunc(undone, func(u opening) bool {
-			_, own := g.whose(wa, u.who, u.by)
-			return g.takenBack(o, u, own)
+			_, own := g.maker(wa, u.who, u.by)
+			return g.takenBack(o, u, own) && !slices.ContainsFunc(revived, func(r opening) bool {
+				return r.credential != "" && r.credential == u.credential && r.at.After(u.at)
+			})
 		}) {
 			continue
 		}
 		g.lost = append(g.lost, o.place)
 		switch {
-		case o.deployKey != "":
-			g.hint("%s had made deploy key %s for %s: delete it on GitHub, and ask again for the time after",
-				whose.id, o.deployKey, cmp.Or(o.who.Raw["repo"], "a repository"))
+		case ends > 0:
+			g.hint("%s had opened something at %s that nothing here can recognise in use (%s). It ends by itself by %s: "+
+				"ask about the time after that", whose.id, o.at.Format(time.RFC3339), o.name, o.at.Add(ends).Format(time.RFC3339))
+		case o.what != "":
+			g.hint("%s had made %s: delete it, and ask again for the time after", whose.id, o.what)
 		case strings.HasSuffix(o.name, "LoginProfile"):
 			g.hint("%s had set the password of %s: reset it, and ask again for the time from twelve hours "+
 				"after, when every sign-in made with it has ended", whose.id, o.user)
-		case !openers[o.name]:
+		default:
 			g.hint("%s had called %s for %s: delete what it made, and ask again for the time after",
 				whose.id, o.name, o.user)
+		}
+	}
+	// A user is known under a new name by their lasting id, which records
+	// from before 0.2.2 do not carry.
+	for _, id := range g.watched {
+		f := strings.Split(id, ":")
+		if len(f) != 7 || userName(id) == "" || lastingID[id] {
+			continue
+		}
+		for _, r := range renamed {
+			if account, name, _ := strings.Cut(r.user, "/"); account == f[5] && (name == "" || name == userName(id)) && proof.ValidSource(r.place) {
+				g.lost = append(g.lost, r.place)
+				g.hint("%s may have been given another name at %s, and no record here says which user it is by an id "+
+					"that lasts: name the new one too", id, r.at.Format(time.RFC3339))
+			}
 		}
 	}
 	return nil
@@ -989,6 +1203,14 @@ func (g *revokeEvidence) unread(root string, win revoke.Window, events []audit.E
 	if err != nil {
 		return err
 	}
+	for _, e := range events {
+		// Turned away before they were kept: nothing says what they were.
+		at, err := time.Parse(time.RFC3339Nano, e.At)
+		if n, _ := strconv.Atoi(e.Detail["missed"]); err == nil && n > 0 && strings.HasPrefix(e.Resource, "/collect/aws/") &&
+			at.Before(win.From()) && (began.IsZero() || at.Before(began)) {
+			g.knownSince(at)
+		}
+	}
 	if began.IsZero() || win.From().Before(began) {
 		if err := g.countedOnly(root, win.From(), cmp.Or(began, g.now), events, wa); err != nil {
 			return err
@@ -997,6 +1219,7 @@ func (g *revokeEvidence) unread(root string, win revoke.Window, events []audit.E
 	if err := g.givenUp(root, win.From(), events, wa); err != nil {
 		return err
 	}
+	g.inHand(root, wa)
 	g.skipped(win.From(), events, wa)
 	sources, err := held.Sources()
 	if err != nil {
@@ -1034,6 +1257,29 @@ func (g *revokeEvidence) unread(root string, win revoke.Window, events []audit.E
 		if err != nil {
 			return err
 		}
+		// One from before that names it and hands something out may be why
+		// what was handed out is not known.
+		early, lost, err := held.Unsettled(s.Source, win.Revoked.Add(-proof.RevocationOpenedSince), win.From(), func(record string) bool {
+			record = strings.ToLower(record)
+			return handsOut(record) && slices.ContainsFunc(names, func(n string) bool {
+				return strings.Contains(record, strings.ToLower(n))
+			})
+		})
+		if err != nil {
+			return err
+		}
+		if lost > 0 && issuer == "aws" {
+			// What was not kept to ask may have been the like, and nothing
+			// is claimed of before it.
+			since := win.From().Add(-longestSession)
+			if _, late, err := held.Unsettled(s.Source, since, win.From(), func(string) bool { return false }); err != nil {
+				return err
+			} else if late > 0 {
+				since = win.From()
+			}
+			g.knownSince(since)
+		}
+		named += early
 		if named+gone > 0 {
 			wa.Unclear(s.Source, named+gone)
 			g.hint("%d record(s) of %s could not be read or were not kept: aertun source list shows what the mapping expects",
@@ -1041,6 +1287,67 @@ func (g *revokeEvidence) unread(root string, win revoke.Window, events []audit.E
 		}
 	}
 	return nil
+}
+
+// opened is how far back what the identities opened in AWS was looked for,
+// and no time at all when it was not: nobody of AWS is among them, or what
+// is here says nothing of before the stop.
+func (g *revokeEvidence) opened() time.Time {
+	since := g.win.Revoked.Add(-proof.RevocationOpenedSince)
+	if g.oldest.After(since) {
+		since = g.oldest
+	}
+	if g.oldest.IsZero() || !since.Before(g.win.Revoked) ||
+		!slices.ContainsFunc(g.watched, func(id string) bool { return strings.HasPrefix(id, "aws:") }) {
+		return time.Time{}
+	}
+	return since
+}
+
+// knownSince moves what is known of what was opened to no earlier than at.
+func (g *revokeEvidence) knownSince(at time.Time) {
+	if at.After(g.oldest) {
+		g.oldest = at
+	}
+}
+
+// handsOut reports whether a record, in lower case, is of a call that hands
+// out a credential.
+func handsOut(record string) bool {
+	for call := range openers {
+		if strings.Contains(record, `"`+strings.ToLower(call)+`"`) {
+			return true
+		}
+	}
+	return slices.ContainsFunc([]string{"deploy_key", "public_key.create", "serviceaccountkey", "generateaccesstoken",
+		"generateidtoken", `"serviceaccounts"`, `"certificatesigningrequests"`},
+		func(call string) bool { return strings.Contains(record, call) })
+}
+
+// inHand marks what a server took and has not stored: one that is running
+// will have in a moment, and one that was killed says so when it is started.
+func (g *revokeEvidence) inHand(root string, wa *revoke.Watch) {
+	left, _ := os.ReadDir(waitingDir(root))
+	for _, f := range left {
+		of, err := os.ReadFile(filepath.Join(waitingDir(root), f.Name()))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // stored since
+		}
+		source := string(of)
+		if w := g.witnesses(); err != nil && len(w) > 0 {
+			source = w[0]
+		}
+		if g.counts(source) {
+			wa.Unclear(source, 1)
+			g.hint("the feed %s has taken something that is not stored yet: ask again in a minute, with the server running", f.Name())
+		}
+	}
+}
+
+// counts reports whether what a source says bears on the identities: it is
+// their system's, or it had seen them at work.
+func (g *revokeEvidence) counts(source string) bool {
+	return g.theirs(source) || slices.Contains(g.witnesses(), source)
 }
 
 // theirs reports whether a source's records are of one of the identities'
@@ -1089,7 +1396,7 @@ func (g *revokeEvidence) givenUp(root string, from time.Time, events []audit.Eve
 			// system it was: it may have been this one's.
 			source = w[0]
 		}
-		if g.theirs(source) {
+		if g.counts(source) {
 			n, _ := strconv.Atoi(e.Detail["records"])
 			wa.Unclear(source, max(n, 1))
 			g.hint("the feed %s took deliveries it could not store at %s, and what they said is lost: %s",

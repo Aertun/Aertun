@@ -111,10 +111,12 @@ the verdict is refuted, and only proven passes
 (Two checks that passed and the longer lines are left out here.) The answer is
 "proven" only when nothing acted as it **and** every system that had seen it at
 work was still being heard the whole time, so silence means it stopped and not
-that nobody was listening. Whatever cannot be told — a log that went quiet, a
-record nobody could read, a session into an account that is not collected — makes
-it "inconclusive", and the answer says which. The program is held to a bench of
-more than a hundred stops whose truth is known, each asked three times with the
+that nobody was listening. What the records here leave open — a log that went
+quiet, a record nobody could read, a session into an account that is not
+collected — makes it "inconclusive", and the answer says which. It says too what
+each log never records, such as reads of the data itself, so that nobody takes
+the proof for more than it is. The program is held to a bench of more than a
+hundred and fifty stops whose truth is known, each asked three times with the
 records in another order; one wrong "proven" fails the build.
 
 It works on what you already have: an agent disabled with Aertun's own kill

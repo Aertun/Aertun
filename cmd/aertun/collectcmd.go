@@ -376,7 +376,12 @@ func storeRecords(root string, sp *spool.Spool, s source.Source, docs []any,
 	// Kept once the batch is stored, so a read asked again does not keep
 	// its refusals twice.
 	if derr := cmp.Or(deadLetters(root).Begin(now),
-		deadLetters(root).Add(s.Issuer+"/"+s.Stream, st.refused, now)); err == nil {
+		deadLetters(root).Add(s.Issuer+"/"+s.Stream, st.refused, now)); derr == nil {
+		// One that was kept is not to be kept again by a read that overlaps.
+		for _, r := range st.refused {
+			st.Seen = remembered(st.Seen, []string{digestOf(r.Record)})
+		}
+	} else if err == nil {
 		err = derr
 	}
 	return true, err
@@ -506,6 +511,28 @@ func collectables(root string) ([]collectable, []string, error) {
 	return out, unmapped, nil
 }
 
+// firstMark is where to begin reading a source that has no checkpoint yet, in
+// the way the tool writes one, or whose checkpoint is a date where the tool
+// counts seconds: versions before 0.2.2 began so, and a date sorts after
+// every number, so it never moved.
+func firstMark(layout, was string, now time.Time) (mark string, ok bool) {
+	start := now.Add(-firstRead)
+	if was != "" {
+		had, err := time.Parse(time.RFC3339, was)
+		if err != nil || layout == "" {
+			return "", false
+		}
+		start = had
+	}
+	switch layout {
+	case "epoch-ms":
+		return fmt.Sprint(start.UnixMilli()), true
+	case "epoch-s":
+		return fmt.Sprint(start.Unix()), true
+	}
+	return start.UTC().Format(time.RFC3339), true
+}
+
 // collectOne reads one source and stores what is new.
 func collectOne(root string, c collectable, sp *spool.Spool,
 	prev collectStatus, aliases map[string]alias, caller *Caller,
@@ -521,12 +548,7 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 			return st
 		}
 		key := c.M.Name + "/" + c.E.Name
-		if states[key].Watermark == "" {
-			start := now.Add(-firstRead).UTC()
-			mark := start.Format(time.RFC3339)
-			if c.E.WatermarkLayout == "epoch-ms" {
-				mark = fmt.Sprint(start.UnixMilli())
-			}
+		if mark, ok := firstMark(c.E.WatermarkLayout, states[key].Watermark, now); ok {
 			states[key] = connector.State{Watermark: mark, At: now}
 			if err := saveStates(root, states); err != nil {
 				st.Error = err.Error()

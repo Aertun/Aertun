@@ -248,8 +248,9 @@ type RevocationEvidence struct {
 	// Later is the first use after the period, when one is known: nothing is
 	// proven of an identity that acted again.
 	Later string `json:"later_use,omitempty"`
-	// Opened is how far back the sessions and credentials it opened were
-	// looked for: ninety days, or as far as the records here go.
+	// Opened is how far back the sessions and credentials it opened in AWS
+	// were looked for: ninety days, or as far as what is here can say. Without
+	// it they were not.
 	Opened string `json:"opened_since,omitempty"`
 
 	// old is that this is version 1's evidence, in version 1's words.
@@ -589,8 +590,12 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 	if ev.Later != "" {
 		noUse.Detail += fmt.Sprintf("; it acted again at %s, after the period this covers, so it had not stopped", ev.Later)
 	}
-	if ev.Opened != "" {
-		noUse.Detail += fmt.Sprintf("; what is done in a session it opened since %s counts as it", ev.Opened)
+	switch {
+	case ev.old:
+	case ev.Opened != "":
+		noUse.Detail += fmt.Sprintf("; what is done in an AWS session it opened since %s counts as it", ev.Opened)
+	default:
+		noUse.Detail += "; what is done under another name, with something it had opened or made before, is not counted"
 	}
 	if ev.Refused > 0 {
 		noUse.Detail += fmt.Sprintf("; %d attempt(s) were refused or failed, which shows the "+
@@ -618,13 +623,16 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 			parts = append(parts, fmt.Sprintf("%s had not seen it act before", s.Source))
 		case s.Before == 0 && s.Grace == 0:
 			watched++
-			parts = append(parts, fmt.Sprintf("%s is where a session it had opened leads, and was quiet in "+
+			parts = append(parts, fmt.Sprintf("%s is where a session or a key it had made leads, and was quiet in "+
 				"%d of %d stretch(es) of %s", s.Source, s.Quiet, ev.Stretches,
 				span(time.Duration(ev.Stretch)*time.Second)))
 		case s.Complete:
 			watched++
-			parts = append(parts, fmt.Sprintf("%s saw it act %d time(s) before and records every "+
-				"call through its agent interface", s.Source, s.Before))
+			every := "call through its agent interface"
+			if ev.old {
+				every = "act through this program"
+			}
+			parts = append(parts, fmt.Sprintf("%s saw it act %d time(s) before and records every %s", s.Source, s.Before, every))
 		default:
 			watched++
 			saw := fmt.Sprintf("saw it act %d time(s) before", s.Before)
@@ -638,6 +646,10 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 	}
 	watch.Detail = fmt.Sprintf("%d source(s) had seen it act in the %s before", watched,
 		span(time.Duration(ev.Lookback)*time.Second))
+	if !ev.old {
+		watch.Detail = fmt.Sprintf("%d source(s) would have shown it acting, by what each had seen in the %s before",
+			watched, span(time.Duration(ev.Lookback)*time.Second))
+	}
 	if len(parts) > 0 {
 		watch.Detail += ": " + strings.Join(parts, "; ")
 	}

@@ -483,7 +483,10 @@ Version 0.2.2
     on, matched by the id AWS gives each, and in the role it had switched to
     in the console;
   - under another name, when an IAM user, a GitHub account or a GitHub app
-    that writes checks is renamed, and whatever the case of the letters;
+    that writes checks is renamed, and whatever the case of the letters.
+    Records stored by 0.2.1 do not carry the id a user keeps, or who had
+    switched to a role: where only those show the identity, name its new name
+    too;
   - through somebody else's name: a workflow run it started again, and what a
     GitHub app writes with a person's token;
   - in every record up to the moment it is asked, not only to a day after the
@@ -493,10 +496,13 @@ Version 0.2.2
 * Security: a revocation proof says "inconclusive", and what would settle it,
   where it used to pass over what it could not tell:
   - a record of one of the identity's own systems that could not be read or
-    kept, when it names the identity or cannot be asked (below);
-  - a call refused for want of a permission, unless the identity had been
-    let do that same thing, to the same thing in the same place, before: a
-    key nobody disabled is refused what it never could do as well.  A call
+    kept since it was stopped, when it names the identity or cannot be asked
+    (below), and one from the ninety days before that names it and hands out
+    a credential;
+  - a call refused for want of a permission, unless whoever made it, the
+    identity or that same session, had been let do that same thing, to the
+    same thing in the same place, before: a key nobody disabled is refused
+    what it never could do as well.  A call
     that failed for its own reasons, such as NoSuchBucketPolicy, was let in,
     and counts as a use;
   - a sign-in that failed, unless the log says it was because the account or
@@ -505,28 +511,37 @@ Version 0.2.2
     password at AWS, Entra ID or Okta shows nothing of the identity, since
     anybody can type a name;
   - a credential it had made that no record of its use would name: a session
-    whose record has no key id, a password or a service credential set for
-    another user, a GitHub deploy key.  One deleted before the period starts
-    no longer counts, and neither does a password that somebody else has
-    reset twelve hours before it, by when every sign-in made with it has
-    ended;
+    whose record has no key id, a role a person of IAM Identity Center had
+    been given, a password or a service credential set for another user, a
+    GitHub deploy key, a Google service account's key or token, a Kubernetes
+    service account's token.  One deleted before the period starts no longer
+    counts, nor one that has ended by itself, and neither does a password that
+    somebody else has reset twelve hours before it, by when every sign-in made
+    with it has ended;
   - a key it had made for another user, or turned on again, that has worked
-    since it was stopped, if only to be refused something;
+    since it was stopped, if only to be refused something, and the same of
+    what was opened with a password it had set;
   - a session it had opened, at work under a key nothing here saw being given
-    out, as one taken to the console is;
+    out, as one taken to the console is, and what was opened from there;
   - a GitHub job started again when nothing says by whom;
   - a role that was stopped and is still being given out;
   - a session it had opened in another AWS account, unless that account's
     log is collected here and kept arriving;
   - a message GitHub says is about something earlier, or that carries the
-    words of an older one under a new delivery's name.
+    words of an older one under a new delivery's name, and a run that another
+    one's end set off;
+  - a request Kubernetes recorded as it came in and not how it was answered,
+    and a sign-in at which Okta asked for more;
+  - a delivery a server had taken and not stored when it was killed.
 
 * Security: a revocation proof judges each source that can fall silent by
   itself: each AWS account and region, each GitHub organization, and each
   repository whose webhook is its own.  Any event from another region passed
-  for a silent one still listening.  It covers only the time whose records
-  can have arrived, by how late each system delivers, and a log read from a
-  file only to the file's last record.  A sign-in to the AWS console is
+  for a silent one still listening.  Where a key or a session it had made was
+  at work has to have been listening too.  It covers only the time whose
+  records can have arrived, by how late each system delivers, or is running
+  now when that is later, and a log read from a file only to the file's last
+  record.  A sign-in to the AWS console is
   recorded in the region that served the page, so one from before the stop is
   named in the proof and that region's silence is not asked about.  An
   identity nothing had seen act before it was stopped, named beside one that
@@ -539,10 +554,10 @@ Version 0.2.2
   leaves out (CloudTrail does not record reading an object unless data events
   are on, and GitHub's webhooks do not say who cloned), what could not be
   told, what was seen in the grace, where it only signed in, how far back what
-  it opened was looked for, who a record names when that is not the
-  identity itself, and a later use when one is known.  Proofs of the first
-  version still verify, by the rules they were signed under.  0.2.1 and
-  before cannot read the second, and say so.
+  it opened in AWS was looked for, or that it was not, who a record names when
+  that is not the identity itself, and a later use when one is known.  Proofs
+  of the first version still verify, by the rules they were signed under.
+  0.2.1 and before cannot read the second, and say so.
 
 * A record that a source's mapping cannot read is kept for ninety days, up to
   a thousand for each source, with what the secret detector finds in it
@@ -555,11 +570,12 @@ Version 0.2.2
   webhook and an Okta event hook it now counts only what is shown to come
   from the sender.  (A shared signal and an audit stream are turned away
   before they are checked, as before: their senders keep what was not taken
-  and send it again.)  One that breaks off before it can be checked, which may
-  be anybody's, is counted once a minute.  A webhook of up to
-  twenty-five megabytes is read, the most GitHub sends, where one over a
-  megabyte was refused.  A delivery is not taken for one already seen because
-  it has the same name, which GitHub does not sign, but for the same words.
+  and send it again.)  One of a webhook's or of Okta's that breaks off before
+  it can be checked, which may be anybody's, is counted once a minute.  A
+  webhook of up to twenty-five megabytes is read, the most GitHub sends, where
+  one over a megabyte was refused.  A delivery is not taken for one already
+  seen because it has the same name, which GitHub does not sign, but for the
+  same words.
 
 * Security: a delivery that was answered as received, and was still in memory
   when the server was killed, is on record.  0.2.1 recorded one lost to a
@@ -573,7 +589,8 @@ Version 0.2.2
   a newer one, was never asked for.  It now starts a source's known lateness
   earlier (five minutes for Okta, ten for Entra ID, thirty for Google
   Workspace), and what it already holds is not stored twice.  Present since
-  0.1.0.
+  0.1.0.  OpenAI's audit log was asked for from the same moment at every read,
+  because the first one was written as a date where OpenAI counts seconds.
 
 * `aertun inbound add github NAME` reads what GitHub's webhooks send, on every
   GitHub plan, and needs no mapping named.  The mapping it used to ask for,

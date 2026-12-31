@@ -279,6 +279,20 @@ func TestAVersionOneRevocationStillReads(t *testing.T) {
 			}
 		}
 	}
+	// Of every kind 0.2.1 could make: of an agent, seen in this program's own
+	// log or by its own telemetry, and of an identity.
+	if raw, err = os.ReadFile("testdata/revocation-v1-agents.json"); err != nil {
+		t.Fatal(err)
+	}
+	var more []json.RawMessage
+	if err := json.Unmarshal(raw, &more); err != nil || len(more) < 12 {
+		t.Fatal(len(more), err)
+	}
+	for _, b := range more {
+		if st := read(b); st.Validate() != nil {
+			t.Errorf("one of version 1 is no longer read: %v: %s", st.Validate(), b)
+		}
+	}
 	st := read(made[1])
 	st.Predicate.Checks[1].Failures[0] += " by github:dana"
 	if st.Validate() == nil {
