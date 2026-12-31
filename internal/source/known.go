@@ -436,8 +436,8 @@ func githubWebhook() Source {
 			"follows", "trigger", "delivery", "sha256", "actor_id", "deploy_key",
 			"via", "app_id", "acted_at", "said_at", "same_act", "rerun", "hook_repo"},
 		Lateness: time.Minute,
-		LeavesOut: "clones and fetches, who cancelled a run, events the webhook is not set to send, a delivery " +
-			"that did not get here or not with the right signature, or what an app or a key it set up does",
+		LeavesOut: "clones and fetches, who cancelled a run or set a deployment's status, events the webhook " +
+			"is not set to send, a delivery lost or not signed right, or what an app or a key it set up does",
 	}
 }
 
