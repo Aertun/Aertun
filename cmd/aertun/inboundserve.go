@@ -247,8 +247,17 @@ type inboundServer struct {
 	failing int
 	signals []automate.Event
 	rate    map[string]*rateWindow
-	// large are the places for a body over smallBody being read.
+	// large are the places for a body over smallBody, from its reading until
+	// its delivery is handled.
 	large chan struct{}
+	// waiting is how many deliveries of each feed were taken and are not
+	// yet stored or given up on, and marked the feeds the disk says it of,
+	// for the next start to read should this one be cut short.
+	waiting map[string]int
+	marked  map[string]bool
+	// broke is when a delivery that broke off was last kept count of, by
+	// feed.
+	broke map[string]time.Time
 	work  chan struct{}
 	dirty bool
 	// fresh is that events were stored since the rules last ran, by the
@@ -303,12 +312,67 @@ func (p pushed) records() int {
 	return len(p.docs)
 }
 
-// recordDropped says, in the audit log, that a delivery was given up on.
+// recordDropped says, in the audit log, that a delivery was given up on, and
+// of which system, which is not to be asked of the feed once it is removed.
 func (s *inboundServer) recordDropped(p pushed, why string) {
-	record(s.root, audit.Record{Action: "inbound.dropped", Resource: "/feeds/" + p.feed.Name,
+	s.recordLost(p.feed.Name, feedSource(p.feed), p.records(), p.tries, why)
+}
+
+func (s *inboundServer) recordLost(feed, source string, records, tries int, why string) {
+	record(s.root, audit.Record{Action: "inbound.dropped", Resource: "/feeds/" + feed,
 		Outcome: audit.Failure, Principal: automateBy, Kind: audit.KindService, Verified: true,
-		Detail: map[string]string{"feed": p.feed.Name, "records": fmt.Sprint(p.records()),
-			"tries": fmt.Sprint(p.tries), "why": why}})
+		Detail: map[string]string{"feed": feed, "source": source, "records": fmt.Sprint(records),
+			"tries": fmt.Sprint(tries), "why": why}})
+}
+
+// waitingDir holds a file for each feed that had deliveries taken and not
+// stored, naming the system they came from.
+func waitingDir(root string) string { return filepath.Join(inboundDir(root), "waiting") }
+
+// mark writes that a feed has deliveries waiting, before its sender is told
+// that they were received. A server that is killed says nothing on its way
+// out, and what it held in memory would otherwise be gone without a word.
+// Under s.mu, and only when a feed starts to wait.
+func (s *inboundServer) mark(f inbound.Feed) {
+	if s.waiting[f.Name] == 0 || s.marked[f.Name] {
+		return
+	}
+	err := os.MkdirAll(waitingDir(s.root), 0o700)
+	if err == nil {
+		err = atomicfile.Write(filepath.Join(waitingDir(s.root), f.Name), []byte(feedSource(f)), 0o600)
+	}
+	if err != nil {
+		s.statusOf(f.Name).Error = err.Error()
+		s.dirty = true
+		return
+	}
+	s.marked[f.Name] = true
+}
+
+// settled counts a delivery as stored or given up on. Under s.mu.
+func (s *inboundServer) settled(f inbound.Feed) {
+	if s.waiting[f.Name] > 0 {
+		s.waiting[f.Name]--
+	}
+	if s.waiting[f.Name] == 0 && s.marked[f.Name] && os.Remove(filepath.Join(waitingDir(s.root), f.Name)) == nil {
+		delete(s.marked, f.Name)
+	}
+}
+
+// cutShort records what the last server had taken and not stored when it
+// ended without a word.
+func (s *inboundServer) cutShort() {
+	left, _ := os.ReadDir(waitingDir(s.root))
+	for _, e := range left {
+		at := filepath.Join(waitingDir(s.root), e.Name())
+		source, err := os.ReadFile(at)
+		if err != nil || !inbound.ValidName(e.Name()) {
+			continue
+		}
+		s.recordLost(e.Name(), string(source), 1, 0,
+			"the server ended before one or more deliveries it had taken were stored")
+		_ = os.Remove(at)
+	}
 }
 
 type rateWindow struct {
@@ -329,7 +393,9 @@ func newInboundServer(root string) *inboundServer {
 	c.Purpose = "signals"
 	c.UserAgent = "aertun/1 (+shared signals receiver)"
 	s := &inboundServer{root: root, now: time.Now, keyClient: c, receivers: map[string]cachedReceiver{},
-		rate: map[string]*rateWindow{}, large: make(chan struct{}, 4), work: make(chan struct{}, 1)}
+		rate: map[string]*rateWindow{}, large: make(chan struct{}, 4), work: make(chan struct{}, 1),
+		waiting: map[string]int{}, marked: map[string]bool{}, broke: map[string]time.Time{}}
+	s.cutShort()
 	// From here what a feed is sent and cannot be read is kept.
 	if err := deadLetters(root).Begin(s.now()); err != nil {
 		record(root, audit.Record{Action: "inbound.store", Resource: "/feeds", Outcome: audit.Failure,
@@ -361,6 +427,9 @@ func (s *inboundServer) run(ctx context.Context) {
 			s.mu.Unlock()
 			for _, p := range left {
 				s.recordDropped(p, "the server stopped before it could be stored")
+				s.mu.Lock()
+				s.settled(p.feed)
+				s.mu.Unlock()
 			}
 			s.sealPending(false)
 			s.flush()
@@ -449,6 +518,9 @@ func (s *inboundServer) drain(sp *spool.Spool) int {
 		stored += n
 		learned = learned || l
 		if !failed {
+			s.mu.Lock()
+			s.settled(p.feed)
+			s.mu.Unlock()
 			continue
 		}
 		// The sender was told it was received, so it is not dropped on a
@@ -464,6 +536,9 @@ func (s *inboundServer) drain(sp *spool.Spool) int {
 			continue
 		}
 		s.recordDropped(p, "its store failed for "+storeRetryFor.String())
+		s.mu.Lock()
+		s.settled(p.feed)
+		s.mu.Unlock()
 	}
 	s.mu.Lock()
 	s.queue = append(again, s.queue...)
@@ -582,9 +657,8 @@ func (s *inboundServer) store(sp *spool.Spool, p pushed, aliases map[string]alia
 	if len(refused) > 0 {
 		if src, err := s.mapping(p.feed); err == nil {
 			if err := deadLetters(s.root).Add(src.Issuer+"/"+src.Stream, refused, p.at); err != nil {
-				record(s.root, audit.Record{Action: "inbound.store", Resource: "/feeds/" + p.feed.Name,
-					Outcome: audit.Failure, Principal: automateBy, Kind: audit.KindService, Verified: true,
-					Detail: map[string]string{"error": onOneLine("dead letters: " + err.Error())}})
+				s.recordLost(p.feed.Name, src.Issuer+"/"+src.Stream, len(refused), p.tries,
+					onOneLine("records that could not be read could not be kept either: "+err.Error()))
 			}
 		}
 	}
@@ -767,6 +841,7 @@ func (s *inboundServer) accept(p pushed) error {
 		return errors.New("busy")
 	}
 	s.queue = append(s.queue, p)
+	s.waiting[p.feed.Name]++
 	st := s.statusOf(p.feed.Name)
 	st.Deliveries++
 	st.LastAt = p.at
@@ -781,12 +856,17 @@ func (s *inboundServer) accept(p pushed) error {
 	failing := s.failing > 0
 	s.mu.Unlock()
 	if !failing && spoolMu.TryLock() {
-		_ = useSpool(s.root, func(sp *spool.Spool) error {
-			s.drain(sp)
-			return nil
-		})
-		spoolMu.Unlock()
+		func() {
+			defer spoolMu.Unlock()
+			_ = useSpool(s.root, func(sp *spool.Spool) error {
+				s.drain(sp)
+				return nil
+			})
+		}()
 	}
+	s.mu.Lock()
+	s.mark(p.feed)
+	s.mu.Unlock()
 	s.poke()
 	return nil
 }
@@ -828,10 +908,11 @@ func (s *inboundServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	body, code, err := s.body(w, r, limit)
+	body, done, code, err := s.body(w, r, limit)
+	defer done()
 	if err != nil {
 		if f.Kind == inbound.Webhook || f.Kind == inbound.GitHub {
-			s.notKept(f, err.Error())
+			s.brokeOff(f, err.Error()+", before it could be checked who sent it")
 		}
 		http.Error(w, err.Error(), code)
 		return
@@ -860,12 +941,17 @@ const (
 	// largeWait is how long a large body waits for a place. GitHub gives up
 	// after ten seconds.
 	largeWait = 8 * time.Second
+	// largeRead is how long one that has a place may take to arrive, so
+	// that nobody holds a place by sending slowly.
+	largeRead = 10 * time.Second
 )
 
 // body reads what was sent. One over smallBody waits for one of a few
 // places, so that many at once cannot fill the memory before any of them
-// has shown who it is from.
-func (s *inboundServer) body(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, int, error) {
+// has shown who it is from. done gives the place back, once the delivery is
+// handled.
+func (s *inboundServer) body(w http.ResponseWriter, r *http.Request, limit int64) (sent []byte, done func(), code int, err error) {
+	done = func() {}
 	in := http.MaxBytesReader(w, r.Body, limit)
 	small, err := io.ReadAll(io.LimitReader(in, smallBody+1))
 	if err == nil && len(small) > smallBody {
@@ -873,10 +959,11 @@ func (s *inboundServer) body(w http.ResponseWriter, r *http.Request, limit int64
 		defer wait.Stop()
 		select {
 		case s.large <- struct{}{}:
-			defer func() { <-s.large }()
+			done = func() { <-s.large }
 		case <-wait.C:
-			return nil, http.StatusServiceUnavailable, errors.New("too many large deliveries at once")
+			return nil, done, http.StatusServiceUnavailable, errors.New("too many large deliveries at once")
 		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(largeRead))
 		var rest []byte
 		rest, err = io.ReadAll(in)
 		small = append(small, rest...)
@@ -884,11 +971,11 @@ func (s *inboundServer) body(w http.ResponseWriter, r *http.Request, limit int64
 	var over *http.MaxBytesError
 	switch {
 	case errors.As(err, &over):
-		return nil, http.StatusRequestEntityTooLarge, errors.New("the body is too large")
+		return nil, done, http.StatusRequestEntityTooLarge, errors.New("the body is too large")
 	case err != nil:
-		return nil, http.StatusBadRequest, errors.New("the body did not arrive whole")
+		return nil, done, http.StatusBadRequest, errors.New("the body did not arrive whole")
 	}
-	return small, 0, nil
+	return small, done, 0, nil
 }
 
 // closed is why a feed takes nothing now, zero when it does.
@@ -931,6 +1018,25 @@ func (s *inboundServer) notKept(f inbound.Feed, why string) {
 	if err != nil {
 		s.recordDropped(pushed{feed: f, docs: []any{nil}}, onOneLine(why+"; "+err.Error()))
 	}
+}
+
+// brokeOff counts a delivery that ended before it could be checked. It may
+// have been the sender's, so it is kept count of, and may have been
+// anybody's, so once a minute at most: a stranger does not choose how much
+// is written here.
+func (s *inboundServer) brokeOff(f inbound.Feed, why string) {
+	now := s.now()
+	s.mu.Lock()
+	again := now.Sub(s.broke[f.Name]) < time.Minute
+	if !again {
+		s.broke[f.Name] = now
+	}
+	s.mu.Unlock()
+	if again {
+		s.refused(f.Name, why)
+		return
+	}
+	s.notKept(f, why)
 }
 
 func (s *inboundServer) okta(w http.ResponseWriter, r *http.Request, f inbound.Feed, body []byte) {

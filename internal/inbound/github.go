@@ -57,10 +57,13 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		Enterprise   slug   `json:"enterprise"`
 		CheckRun     appRun `json:"check_run"`
 		CheckSuite   *any   `json:"check_suite"`
-		WorkflowJob  *any   `json:"workflow_job"`
 		Build        *any   `json:"build"`
 		Deployment   *any   `json:"deployment_status"`
-		WorkflowRun  *struct {
+		WorkflowJob  *struct {
+			RunID   json.Number `json:"run_id"`
+			Attempt int         `json:"run_attempt"`
+		} `json:"workflow_job"`
+		WorkflowRun *struct {
 			ID         json.Number `json:"id"`
 			Event      string      `json:"event"`
 			Attempt    int         `json:"run_attempt"`
@@ -151,6 +154,11 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		}
 	case "workflow_job":
 		follows = p.WorkflowJob != nil
+		if j := p.WorkflowJob; j != nil && j.Attempt > 1 {
+			// Somebody started it again, and this does not say who: the
+			// run's own message does.
+			set("rerun", fmt.Sprintf("run %s attempt %d", j.RunID, j.Attempt))
+		}
 	case "page_build":
 		follows = p.Build != nil
 	case "deployment_status":

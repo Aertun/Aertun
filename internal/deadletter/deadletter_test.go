@@ -110,3 +110,25 @@ func TestSecretsAreMaskedAndFilesPrivate(t *testing.T) {
 		}
 	}
 }
+
+// The detector finds one kind of secret after another, and two kinds in the
+// same words.
+func TestSecretsFoundOutOfOrderAreMasked(t *testing.T) {
+	gh, slack := "ghp_"+strings.Repeat("a1B2", 9), "xoxb-"+strings.Repeat("12345678901-", 2)+strings.Repeat("aZ", 12)
+	for _, note := range []string{
+		"token=" + gh,
+		slack + " then " + gh,
+		gh + " then " + slack,
+		"postgres://app:hunter2hunter2@db.example/x token=" + gh + " " + slack + " end",
+	} {
+		s := Store{Dir: t.TempDir()}
+		if err := s.Add("aws/cloudtrail", []Refused{{Record: map[string]any{"note": note}}}, t0); err != nil {
+			t.Fatal(err)
+		}
+		var held string
+		s.Replay("aws/cloudtrail", func(e Entry) (bool, error) { held = string(e.Record); return false, nil })
+		if !strings.Contains(held, "[secret]") || strings.Contains(held, gh[8:]) || strings.Contains(held, slack[8:]) {
+			t.Errorf("%s was held as %s", note, held)
+		}
+	}
+}

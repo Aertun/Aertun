@@ -208,6 +208,13 @@ func proofRevocation(root string, args []string) error {
 	// A proof that ends before a use says so in what it signs.
 	in.Later, _ = seen.after(win.Until)
 	in.Opened = in.Revoked.Add(-proof.RevocationOpenedSince)
+	if seen.oldest.After(in.Opened) {
+		// The records here go back no further.
+		in.Opened = seen.oldest
+	}
+	if !in.Opened.Before(in.Revoked) {
+		in.Opened = time.Time{}
+	}
 	if !win.From().Before(win.Until) {
 		return fmt.Errorf("it is too early to say: the grace ends at %s, and records of these "+
 			"identities are here only up to %s. Ask again an hour or more after the grace",
@@ -298,10 +305,20 @@ func proofRevocation(root string, args []string) error {
 			w.Human("%s\n", describe(st))
 		}
 	}
+	for _, n := range seen.notes {
+		fmt.Fprintf(os.Stderr, "  note: %s\n", n)
+	}
 	if st.Predicate.Verdict == proof.Inconclusive {
 		if at, ok := seen.endingAt(root, win, events, in); ok && *untilAt == "" {
 			seen.hint("every source was still being heard at %s: --until %s covers the time up to then",
 				at.Format(time.RFC3339), at.Format(time.RFC3339))
+		} else {
+			for _, s := range ev.Sources {
+				if s.Quiet > 0 && s.Before+s.Grace > 0 && !s.Complete && !s.Account {
+					seen.hint("%s delivered nothing in %d of %d stretches of %s: look why, or, if it is often that "+
+						"quiet, ask with a longer --stretch", s.Source, s.Quiet, ev.Stretches, *stretch)
+				}
+			}
 		}
 		for _, h := range seen.hints {
 			fmt.Fprintf(os.Stderr, "  to settle it: %s\n", h)

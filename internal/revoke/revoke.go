@@ -60,7 +60,7 @@ func (w Window) stretch(at time.Time) int {
 
 type source struct {
 	before, grace, uses, refused int
-	unclear, unfollowed          int
+	unclear, unfollowed, signIns int
 	followed                     bool
 	behind                       bool
 	leavesOut                    string
@@ -132,6 +132,10 @@ func (wa *Watch) Unfollowed(name string, n int) { wa.source(name).unfollowed += 
 // has to be shown even when it never saw the subject.
 func (wa *Watch) Followed(name string) { wa.source(name).followed = true }
 
+// SignIn is a sign-in to a console from before the revocation, recorded
+// where the page was served from and not where the subject worked.
+func (wa *Watch) SignIn(name string) { wa.source(name).signIns++ }
+
 // InGrace is the last act in the grace, zero when there was none.
 func (wa *Watch) InGrace() time.Time { return wa.inGrace }
 
@@ -180,7 +184,7 @@ func (wa *Watch) EventBy(name, actor, by string, at time.Time, refused bool) {
 func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 	var out []proof.RevocationSource
 	for name, s := range wa.sources {
-		if s.before+s.grace+s.uses+s.refused+s.unclear+s.unfollowed == 0 && !s.complete && !s.followed {
+		if s.before+s.grace+s.uses+s.refused+s.unclear+s.unfollowed+s.signIns == 0 && !s.complete && !s.followed {
 			continue
 		}
 		quiet := 0
@@ -195,7 +199,7 @@ func (wa *Watch) Result() ([]proof.RevocationSource, []proof.RevocationUse) {
 			}
 		}
 		out = append(out, proof.RevocationSource{Source: name, Before: s.before, Grace: s.grace, Followed: s.followed, Uses: s.uses,
-			Refused: s.refused, Quiet: quiet, Unclear: s.unclear, Unfollowed: s.unfollowed,
+			Refused: s.refused, Quiet: quiet, Unclear: s.unclear, Unfollowed: s.unfollowed, SignIns: s.signIns,
 			Complete: s.complete, Account: s.account, LeavesOut: s.leavesOut})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })

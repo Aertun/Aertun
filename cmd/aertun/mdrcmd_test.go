@@ -284,6 +284,9 @@ func TestNotificationsAreJoinedFromTheEventStoreOnTheHost(t *testing.T) {
 	root, list := mdrSite(t)
 	p := drawPlan(t, root, "acme-q4", list, 6)
 	ran := runDue(t, root, p)
+	// The alerts below are dated just after each run, and an alert cannot be
+	// recorded before it was raised.
+	time.Sleep(5 * time.Millisecond)
 	hosts := map[string]int{}
 	for n := range ran {
 		it, _ := p.Item(n)

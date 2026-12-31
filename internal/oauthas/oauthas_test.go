@@ -541,6 +541,7 @@ func TestTheConsentPageIsDrawnAsTheConsoleDrawsItsPages(t *testing.T) {
 	r := newRig(t, "aertun_read", "aertun_find")
 	r.srv.Brand = `<span class="lockup">MARK</span>`
 	r.srv.Icon = "data:image/svg+xml,icon"
+	r.srv.SourceURL = "https://git.example/our-aertun"
 	q, _ := r.ask("observe")
 	ask := r.get(t, AuthorizePath+"?"+q.Encode())
 	refused := r.get(t, AuthorizePath+"?client_id=nobody")
@@ -548,7 +549,7 @@ func TestTheConsentPageIsDrawnAsTheConsoleDrawsItsPages(t *testing.T) {
 		body := w.Body.String()
 		for _, want := range []string{`<span class="lockup">MARK</span>`, `<link rel="stylesheet" href="/style.css">`,
 			`name="viewport"`, `<main id="main"`, `class="signin-panel"`, `<html lang="en">`,
-			`href="data:image/svg&#43;xml,icon"`} {
+			`href="data:image/svg&#43;xml,icon"`, `href="https://git.example/our-aertun"`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s lacks %s:\n%s", name, want, body)
 			}

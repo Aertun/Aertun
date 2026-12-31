@@ -13,6 +13,7 @@ import (
 	"github.com/aertun/aertun/internal/mcp"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/proofstore"
+	"github.com/aertun/aertun/internal/revoke"
 	"github.com/aertun/aertun/internal/source"
 	"github.com/aertun/aertun/internal/telemetry"
 )
@@ -51,11 +52,12 @@ func TestAnIdentityThatStoppedIsProvenRevoked(t *testing.T) {
 	root := reconcileSite(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	revoked := now.Add(-3 * time.Hour)
+	// Somebody still has the credential, and the provider refuses it.
+	turned := oktaAct(revoked.Add(time.Hour), "00u1", telemetry.DispositionFailed)
+	turned.Class, turned.Raw = telemetry.ClassAPIActivity, map[string]string{"code": "401"}
 	evs := append(heard(revoked, now, 20*time.Minute),
 		oktaAct(revoked.Add(-26*time.Hour), "00u1", telemetry.DispositionAllowed),
-		oktaAct(revoked.Add(-time.Hour), "00u1", telemetry.DispositionAllowed),
-		// Somebody still has the credential, and the provider refuses it.
-		oktaAct(revoked.Add(time.Hour), "00u1", telemetry.DispositionBlocked))
+		oktaAct(revoked.Add(-time.Hour), "00u1", telemetry.DispositionAllowed), turned)
 	appendAgentEvents(t, root, evs...)
 	st, err := revocationProof(t, root, "--identity", "okta:00u1", "--at", revoked.Format(time.RFC3339))
 	ev := st.Predicate.Revocation
@@ -315,5 +317,22 @@ func TestABusyRegionDoesNotSpeakForASilentOne(t *testing.T) {
 	}
 	if st, err = revocationProof(t, root, args...); err != nil || st.Predicate.Verdict != proof.Proven {
 		t.Errorf("eu-west-1 was listening: %v: %s %+v", err, st.Predicate.Verdict, st.Predicate.Revocation)
+	}
+}
+
+// Somebody stopped under one permission set and at work under another is
+// said to be, though the one asked about is gone.
+func TestTheSamePersonUnderAnotherRoleIsNoted(t *testing.T) {
+	const at = "aws:arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_"
+	g := &revokeEvidence{win: revoke.Window{Revoked: time.Now().Add(-time.Hour)}, watched: []string{at + "Dev_1a2b/dana@acme.example"}}
+	for _, who := range []string{"Dev_1a2b/dana@acme.example", "Dev_1a2b/sam@acme.example", "Admin_3c4d/sam@acme.example"} {
+		g.samePerson(telemetry.Event{Time: time.Now()}, at+who)
+	}
+	if len(g.notes) != 0 {
+		t.Errorf("noted %q", g.notes)
+	}
+	g.samePerson(telemetry.Event{Time: time.Now()}, at+"Admin_3c4d/Dana@acme.example")
+	if len(g.notes) != 1 || !strings.Contains(g.notes[0], "Admin_3c4d") {
+		t.Errorf("noted %q", g.notes)
 	}
 }

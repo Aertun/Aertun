@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,6 +64,9 @@ type collectStatus struct {
 	Field string `json:"field,omitempty"`
 	// Gap says the read may not have seen everything, and why.
 	Gap string `json:"gap,omitempty"`
+	// cut is that it stopped at a limit, which the next whole read makes
+	// good: the checkpoint stays where it was.
+	cut bool
 	// Error is why the read failed, when it did.
 	Error string `json:"error,omitempty"`
 	// Seen is the digests of the most recent records, so one returned
@@ -80,7 +84,9 @@ func deadLetters(root string) deadletter.Store {
 }
 
 // maxSeen is how many recent record digests are remembered per source.
-const maxSeen = 5000
+// A read starts a source's lateness before the last, so what arrived in that
+// time is asked for twice and known by these.
+const maxSeen = 20_000
 
 func collectDir(root string) string { return filepath.Join(root, "collect") }
 
@@ -549,7 +555,7 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 		st.Error = err.Error()
 		return st
 	}
-	if cerr := commitMarks(root, out.marks); err == nil {
+	if cerr := commitMarks(root, overlapping(root, c, out.marks)); err == nil {
 		err = cerr
 	}
 	if err != nil {
@@ -560,7 +566,7 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 	}
 	for _, run := range out.Runs {
 		if t, _ := run["truncated"].(string); t != "" {
-			st.Gap = "the read stopped at a limit: " + t
+			st.Gap, st.cut = "the read stopped at a limit: "+t, true
 		}
 	}
 	// A source with no way to ask "since when" returns its newest page. If
@@ -570,6 +576,54 @@ func collectOne(root string, c collectable, sp *spool.Spool,
 			"more than one page since the last read"
 	}
 	return st
+}
+
+// overlapping moves the checkpoints a read leaves back by how late the source
+// delivers, and never behind where they were: a record that reaches the
+// source's log after a newer one would otherwise be behind the checkpoint
+// when it does, and never be asked for.
+func overlapping(root string, c collectable, marks map[string]connector.State) map[string]connector.State {
+	states, err := loadStates(root)
+	if err != nil {
+		return marks
+	}
+	for k, m := range marks {
+		at, write := markTime(m.Watermark)
+		if write == nil {
+			continue
+		}
+		was, _ := markTime(states[k].Watermark)
+		if back := at.Add(-c.S.Lateness); back.After(was) {
+			m.Watermark = write(back)
+		} else if at.After(was) {
+			m.Watermark = write(was)
+		}
+		marks[k] = m
+	}
+	return marks
+}
+
+// markTime is the time a checkpoint is at and how one like it is written: a
+// clock's time, or a count of seconds or milliseconds. Nil for any other.
+func markTime(mark string) (time.Time, func(time.Time) string) {
+	if n, err := strconv.ParseInt(mark, 10, 64); err == nil {
+		switch len(mark) {
+		case 10:
+			return time.Unix(n, 0), func(t time.Time) string { return strconv.FormatInt(t.Unix(), 10) }
+		case 13:
+			return time.UnixMilli(n), func(t time.Time) string { return strconv.FormatInt(t.UnixMilli(), 10) }
+		}
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339, mark)
+	if err != nil {
+		return time.Time{}, nil
+	}
+	layout := "2006-01-02T15:04:05Z"
+	if strings.Contains(mark, ".") {
+		layout = "2006-01-02T15:04:05.000Z"
+	}
+	return at, func(t time.Time) string { return t.UTC().Format(layout) }
 }
 
 // collectAll reads every source, or the ones named.
@@ -632,13 +686,19 @@ func collectAll(root string, names []string, caller *Caller,
 		if st.Error != "" {
 			outcome = audit.Failure
 		}
+		detail := map[string]string{"records": fmt.Sprint(st.Records),
+			"stored": fmt.Sprint(st.Stored), "missed": fmt.Sprint(st.Missed),
+			"known": fmt.Sprint(st.Known)}
+		switch {
+		case st.cut:
+			detail["cut"] = st.Gap
+		case st.Gap != "":
+			detail["gap"] = st.Gap
+		}
 		record(root, audit.Record{Action: "collect.run",
 			Resource: "/collect/" + c.name(), Outcome: outcome,
 			Principal: caller.Name, Kind: caller.Kind, Model: caller.Model,
-			Verified: caller.Kind != audit.KindUnknown,
-			Detail: map[string]string{"records": fmt.Sprint(st.Records),
-				"stored": fmt.Sprint(st.Stored), "missed": fmt.Sprint(st.Missed),
-				"known": fmt.Sprint(st.Known)}})
+			Verified: caller.Kind != audit.KindUnknown, Detail: detail})
 	}
 	if learned {
 		if err := saveAliases(root, aliases); err != nil {

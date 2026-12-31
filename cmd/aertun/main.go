@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/aertun/aertun/internal/admin"
@@ -53,6 +54,9 @@ type errUsage struct{ error }
 func (e errUsage) Unwrap() error { return e.error }
 
 var version = "dev"
+
+// released is what the version of a published build looks like: its tag.
+var released = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 func usage() {
 	fmt.Print(`aertun — the proving ground for AI security work
@@ -239,6 +243,12 @@ func main() {
 	}
 	jsonMode, root, token, rest := globalFlags(os.Args[1:])
 	flagToken = token
+
+	if own := "https://github.com/Aertun/Aertun"; released.MatchString(version) && admin.SourceURL == own {
+		// The source offered is this version's, not whatever is newest.
+		admin.SourceURL = own + "/tree/" + version
+	}
+
 	w = out.New(jsonMode)
 	bold, dim = w.Bold(), w.Dim()
 	green, yellow, red, reset = w.Green(), w.Yellow(), w.Red(), w.Reset()

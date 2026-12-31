@@ -9,14 +9,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/inbound"
 	"github.com/aertun/aertun/internal/spool"
 	"github.com/aertun/aertun/internal/telemetry"
@@ -199,5 +202,101 @@ func TestAMappingOfTheSameNameReadsTheBody(t *testing.T) {
 	}
 	if a := g.actors(); len(a) != 1 || a[0] != "dana" {
 		t.Errorf("stored %v", a)
+	}
+}
+
+// What was taken and not stored when the server was killed is on the record
+// of the next one, with the system it came from, and nothing is when it was
+// stored after all.
+func TestADeliveryLostWithTheServerIsOnRecord(t *testing.T) {
+	g := newGitHubHook(t)
+	spoolMu.Lock()
+	c := g.send("push", pushBy("dana", 1), true)
+	spoolMu.Unlock()
+	if c != http.StatusNoContent {
+		t.Fatalf("answered %d", c)
+	}
+	dropped := func() (out []audit.Event) {
+		events, err := audit.Read(auditPath(g.root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range events {
+			if e.Action == "inbound.dropped" {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	newInboundServer(g.root)
+	if d := dropped(); len(d) != 1 || d[0].Detail["source"] != githubSource {
+		t.Fatalf("one delivery was in memory when the server was killed: %+v", d)
+	}
+	newInboundServer(g.root)
+	g.inb = newInboundServer(g.root)
+	spoolMu.Lock()
+	g.send("push", pushBy("dana", 2), true)
+	spoolMu.Unlock()
+	if a := g.actors(); len(a) != 1 {
+		t.Fatalf("stored %v", a)
+	}
+	newInboundServer(g.root)
+	if d := dropped(); len(d) != 1 {
+		t.Errorf("a delivery that was stored is on record as lost: %+v", d)
+	}
+}
+
+// Records that could not be read, and then not kept to be read later, are
+// lost and said to be.
+func TestARecordThatCouldNotBeKeptIsOnRecord(t *testing.T) {
+	g := newGitHubHook(t)
+	dir := deadLetters(g.root).Dir
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	feeds, err := loadFeeds(g.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.inb.queue = []pushed{{feed: feeds["gh"], docs: []any{map[string]any{"renamed": "x"}}, at: time.Now()}}
+	g.inb.process()
+	events, err := audit.Read(auditPath(g.root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Action == "inbound.dropped" && e.Detail["source"] == githubSource && e.Detail["records"] == "1" {
+			return
+		}
+	}
+	t.Error("the record is lost and nothing says so")
+}
+
+// A delivery that breaks off may be the sender's or a stranger's: it is
+// counted, once a minute however many there are.
+func TestDeliveriesThatBreakOffAreCountedOnceAMinute(t *testing.T) {
+	g := newGitHubHook(t)
+	now := time.Now()
+	g.inb.now = func() time.Time { return now }
+	broken := func() {
+		r := httptest.NewRequest(http.MethodPost, "/feeds/gh", iotest.ErrReader(io.ErrUnexpectedEOF))
+		w := httptest.NewRecorder()
+		if g.inb.ServeHTTP(w, r); w.Code != http.StatusBadRequest {
+			t.Fatalf("answered %d", w.Code)
+		}
+	}
+	for range 20 {
+		broken()
+	}
+	if g.lost() != 1 || g.inb.statusOf("gh").Refused != 20 {
+		t.Errorf("%d not kept, %d refused", g.lost(), g.inb.statusOf("gh").Refused)
+	}
+	now = now.Add(time.Minute)
+	broken()
+	if g.lost() != 2 {
+		t.Errorf("%d not kept a minute later", g.lost())
 	}
 }
