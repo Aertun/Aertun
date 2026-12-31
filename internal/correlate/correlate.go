@@ -131,6 +131,13 @@ func (t Test) Holds(n int) bool {
 // including every group that has never existed. Worth telling apart.
 func (t Test) Falling() bool { return t.Op == "lte" || t.Op == "lt" }
 
+// Grows reports whether a window that meets the rule still meets it whatever
+// else turns up in it: "five or more", or "both of these", and not "fewer
+// than five" or "exactly five".
+func (r Rule) Grows() bool {
+	return !r.Type.Counts() || r.Test.Op == "gte" || r.Test.Op == "gt"
+}
+
 // Rule is one correlation.
 type Rule struct {
 	Title string `json:"title"`

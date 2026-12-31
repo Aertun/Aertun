@@ -152,20 +152,23 @@ type correlationRun struct {
 // same times as when the correlations were a pass of their own, which is
 // the order the watermark logic in internal/correlate is built around.
 type correlations struct {
-	run       correlationRun
-	engines   []*correlate.Engine
-	span      time.Duration
+	run     correlationRun
+	engines []*correlate.Engine
+	span    time.Duration
+	// until is up to when each engine's windows are decided, and watermark
+	// the earliest of them: up to there everything is.
+	until     []time.Time
 	watermark time.Time
 	from      time.Time
 	// settled is where from would be had nothing been stored late: a window
 	// that began before it was decided by an earlier run, and is decided
 	// again only for an event that run did not have.
 	settled time.Time
+	// read is what of the store the last run of the correlations had, or nil
+	// when that is not known.
+	read spool.Mark
 	// back is given what looking back at windows decided before finds.
 	back func(finding.Finding, time.Time)
-	// raised is the windows that are findings already, by correlation, whom
-	// it is about and when the window began, with when each ended.
-	raised map[string]time.Time
 }
 
 // lookBack has the run read the windows from since once more as well, and
@@ -182,16 +185,17 @@ func (c *correlations) lookBack(since time.Time, record func(finding.Finding, ti
 
 // prepareCorrelations loads and validates every correlation, builds an
 // engine for each that is not switched off, and decides how far back this
-// run reads and to where it will close windows. It looks at no event but
-// for the arrival times past read, which is how far the rules have got, and
-// moves no cursor: the feeding is the caller's scan and the deciding is
-// finish.
+// run reads and to where it will close windows. read is how far into the
+// store they have got, and match which rules an event matches: what was
+// stored since is looked at for how far back it reaches. It moves no cursor:
+// the feeding is the caller's scan and the deciding is finish.
 //
 // A nil return is not an error: it means there is nothing to correlate this
 // run, and every method on a nil *correlations says the same.
 func prepareCorrelations(dir string, rules []detect.Rule,
 	rings map[string]detect.Placement, sp *spool.Spool, view *spool.View,
-	read spool.Mark, cursors map[string]time.Time, now time.Time) (*correlations, error) {
+	read spool.Mark, match func(telemetry.Event) []*detect.Program,
+	cursors map[string]time.Time, now time.Time) (*correlations, error) {
 
 	corrs, err := correlationsIn(dir)
 	if err != nil || len(corrs) == 0 {
@@ -201,7 +205,7 @@ func prepareCorrelations(dir string, rules []detect.Rule,
 	for _, r := range rules {
 		known[strings.ToLower(r.ID)] = true
 	}
-	c := &correlations{}
+	c := &correlations{read: read}
 	for _, corr := range corrs {
 		if rings[corr.ID].Ring == detect.Off {
 			continue
@@ -238,13 +242,13 @@ func prepareCorrelations(dir string, rules []detect.Rule,
 	// ever seen would have turned up, it has. Whichever is later. The
 	// slowest ever, and not the usual, because closing early loses a
 	// detection and closing late only delays one.
-	worst := sp.Lateness(1)
-	if worst < correlate.Safe {
-		worst = correlate.Safe
-	}
-	c.watermark = correlate.Watermark(now, worst)
-	if w := sp.Watermark(); w.After(c.watermark) && !w.After(now) {
-		c.watermark = w
+	slowest, usual := sp.Lateness(1), sp.Watermark()
+	for _, eng := range c.engines {
+		until := eng.Rule().Until(now, slowest, usual)
+		c.until = append(c.until, until)
+		if c.watermark.IsZero() || until.Before(c.watermark) {
+			c.watermark = until
+		}
 	}
 	// Back to where the last run had got to, and a little before: every
 	// window that run left open is read again whole. Not a fixed distance
@@ -253,22 +257,62 @@ func prepareCorrelations(dir string, rules []detect.Rule,
 	// The first run reads everything the store holds.
 	if prev := cursors[correlateCursor]; !prev.IsZero() {
 		c.settled = prev.Add(-2*c.span - time.Hour)
-		// Something stored since then may carry an earlier arrival: the last
-		// run is then taken to have got no further than it would have on the
-		// day that arrived, and the windows it could have fallen in are read
-		// and decided again.
+		c.from = c.settled
+		// What was stored since then may be older than that, and the windows
+		// it falls in are read and decided again. How much older is seen in
+		// the events themselves and not guessed from the usual delay: a
+		// source collected once a day disappears in the average of a busy
+		// one. Only an event a correlation counts can change a window, so a
+		// late one that none does costs nothing.
 		if read != nil {
-			oldest, err := view.EarliestPast(read)
-			if err != nil {
+			oldest := prev
+			if err := view.Read([]spool.Wanted{{Past: read}}, func(_ spool.Place, e telemetry.Event) error {
+				at := e.Time
+				if e.Received.Before(at) {
+					at = e.Received
+				}
+				if !at.Before(oldest) || !c.watches(match(e)) {
+					return nil
+				}
+				if now.Sub(at) > lateMost {
+					c.run.Late++
+					return nil
+				}
+				oldest = at
+				return nil
+			}); err != nil {
 				return nil, err
 			}
-			if upTo := oldest.Add(-sp.Lateness(0.99)); !oldest.IsZero() && upTo.Before(prev) {
-				prev = upTo
-			}
+			c.from = oldest.Add(-2*c.span - time.Hour)
 		}
-		c.from = prev.Add(-2*c.span - time.Hour)
 	}
 	return c, nil
+}
+
+// lateMost is the oldest an event stored since the last run may be for its
+// windows to be decided again. Each such run reads the store back to there,
+// and one device with a wrong clock would have every run read all of it.
+const lateMost = 7 * 24 * time.Hour
+
+// watches reports whether any correlation counts one of these matches.
+func (c *correlations) watches(matched []*detect.Program) bool {
+	for _, p := range matched {
+		for _, eng := range c.engines {
+			if eng.Watches(p.ID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isNew reports whether the correlations have not had an event before, by
+// their own place when they kept one and by the rules' otherwise.
+func (c *correlations) isNew(at spool.Place, forRules bool) bool {
+	if c.read == nil {
+		return forRules
+	}
+	return !c.read.Has(at)
 }
 
 // observe feeds one event to every engine watching a rule it matched.
@@ -313,20 +357,24 @@ func (c *correlations) observe(e telemetry.Event, isNew bool, matched []*detect.
 // record, which says whether they opened a finding. Called once the scan that fed the engines is done,
 // because a window can only be decided once everything that could land in
 // it has been observed.
-func (c *correlations) finish(root string,
+func (c *correlations) finish(root string, reg *finding.Register, view *spool.View,
 	rings map[string]detect.Placement, record func(finding.Finding, time.Time) bool,
 	cursors map[string]time.Time, now time.Time) (correlationRun, error) {
 
 	if c == nil {
 		return correlationRun{}, nil
 	}
-	raised := map[string]time.Time{}
-	if err := loadJSONFile(correlatedPath(root), &raised); err != nil {
-		return c.run, err
+	raised := reg.Windows()
+	if raised == nil {
+		// Versions before 0.2.3 kept them in a file of their own.
+		raised = map[string]time.Time{}
+		if err := loadJSONFile(correlatedPath(root), &raised); err != nil {
+			return c.run, err
+		}
 	}
-	for _, eng := range c.engines {
+	for i, eng := range c.engines {
 		corr := eng.Rule()
-		for _, h := range eng.Close(c.watermark) {
+		for _, h := range eng.Close(c.until[i]) {
 			if !c.from.IsZero() && h.From.Before(c.from) {
 				// A window that began before this run read back to. Its
 				// early events were not read, so its count is short and
@@ -360,24 +408,21 @@ func (c *correlations) finish(root string,
 		c.run.Late += eng.Late()
 		c.run.Dropped += eng.Dropped()
 	}
-	// Forgotten once no run could raise them again.
+	// Forgotten once no run decides them again: not the next, which reads
+	// back from here, and not one that has something stored late.
+	still := c.watermark
+	if late := now.Add(-lateMost); late.Before(still) {
+		still = late
+	}
 	for k, to := range raised {
-		if now.Sub(to) > 4*c.span+48*time.Hour {
+		if to.Before(still.Add(-4*c.span - 48*time.Hour)) {
 			delete(raised, k)
 		}
 	}
 	cursors[correlateCursor] = c.watermark
-	c.raised = raised
+	reg.SetReadTo(correlateCursor, view.Mark())
+	reg.SetWindows(raised)
 	return c.run, nil
-}
-
-// keep writes which windows are findings already, once the findings are
-// written.
-func (c *correlations) keep(root string) error {
-	if c == nil {
-		return nil
-	}
-	return saveJSONFile(correlatedPath(root), c.raised)
 }
 
 // quietRulesAreCounted refuses a quiet rule that no correlation names. It

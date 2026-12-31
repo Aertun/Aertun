@@ -42,6 +42,8 @@ type Ledger struct {
 	// Seen is part of the weight — and nothing stored since the last run is
 	// passed over, whatever arrival time it carries.
 	Read map[string]map[string]int64 `json:"read,omitempty"`
+	// Windows are the correlated windows already among the findings.
+	Windows map[string]time.Time `json:"windows,omitempty"`
 }
 
 // MaxFindings bounds the register.
@@ -86,6 +88,7 @@ func Load(path string) (*Register, map[string]time.Time, error) {
 			reg.SetReadTo(k, v)
 		}
 	}
+	reg.windows = l.Windows
 	return reg, cursors, nil
 }
 
@@ -101,7 +104,7 @@ func Save(path string, reg *Register, cursors map[string]time.Time) error {
 				"register was not written so the cause can be found",
 			reg.Len(), MaxFindings)
 	}
-	l := Ledger{Cursors: cursors, Read: reg.read}
+	l := Ledger{Cursors: cursors, Read: reg.read, Windows: reg.windows}
 	for _, f := range reg.byKey {
 		l.Findings = append(l.Findings, *f)
 	}

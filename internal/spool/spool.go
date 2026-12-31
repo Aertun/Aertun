@@ -66,6 +66,7 @@ package spool
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -75,7 +76,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -209,22 +209,6 @@ type index struct {
 	// running fast is an operational fact and averaging it into the arrival
 	// delay hides both.
 	Ahead int64 `json:"ahead,omitempty"`
-	// Next is the number after the highest a segment has been given. A name
-	// is not given twice, whatever retention deleted: a reader keeps its
-	// place by name (Mark), and would take the second for the one it has
-	// read.
-	Next int `json:"next,omitempty"`
-}
-
-// numbered brings Next up to the segments there are, which is all that is
-// known of a store an earlier version wrote.
-func (x *index) numbered() {
-	for _, seg := range x.Segments {
-		_, num, _ := strings.Cut(strings.TrimSuffix(seg.Name, ".jsonl"), "-")
-		if n, err := strconv.Atoi(num); err == nil && n >= x.Next {
-			x.Next = n + 1
-		}
-	}
 }
 
 // clone is a copy of the index that shares nothing with it, for putting
@@ -527,31 +511,24 @@ func (s *Spool) ensure(at time.Time) error {
 			return err
 		}
 	}
-	// A name that has been given is not a name to reuse. The next number is
-	// only a starting point: an index put back or
-	// written by an earlier version may not know of a file still on disk,
-	// and appending today's events into a sealed segment of the same day
-	// leaves a digest that matches nothing and events counted twice.
-	// Existing files win over the number, always; called under the writer's
-	// lock, where the check and the create cannot interleave with another
-	// writer's.
-	s.idx.numbered()
-	seq := max(len(s.idx.Segments), s.idx.Next)
-	var name string
-	for {
-		name = fmt.Sprintf("%s-%04d.jsonl", at.UTC().Format("20060102"), seq)
-		if _, serr := os.Stat(filepath.Join(s.dir, name)); os.IsNotExist(serr) {
-			break
-		}
-		seq++
+	// A name is never given twice. The number is the count of segments, for
+	// whoever lists the directory, and retention makes that fall; the letters
+	// after it are chance. A reader keeps its place by name (Mark), and would
+	// take a second file of one name for the one it has read, whether the
+	// first was deleted by retention or the whole store was begun again. And
+	// appending today's events into a file still on disk that the index no
+	// longer knows would leave a digest that matches nothing: O_EXCL.
+	var salt [4]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return err
 	}
+	name := fmt.Sprintf("%s-%04d-%x.jsonl", at.UTC().Format("20060102"), len(s.idx.Segments), salt)
 	f, err := os.OpenFile(filepath.Join(s.dir, name),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
 	s.open = f
-	s.idx.Next = seq + 1
 	s.idx.Segments = append(s.idx.Segments,
 		Segment{Name: name, First: at, Last: at, Spanned: true})
 	s.cur = len(s.idx.Segments) - 1

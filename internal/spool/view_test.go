@@ -5,6 +5,7 @@ package spool
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -71,25 +72,17 @@ func TestAReaderByPlaceReadsEveryEventOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			oldest, err := v.EarliestPast(mark)
-			if err != nil {
-				t.Fatal(err)
+			if trusted := v.Trust(mark); !maps.Equal(trusted, mark) {
+				t.Errorf("seed %d: a place it was at is not trusted: %v, %v", seed, mark, trusted)
 			}
-			var least time.Time
 			if err := v.Read([]Wanted{{Past: mark}}, func(p Place, e telemetry.Event) error {
 				if mark.Has(p) {
 					t.Errorf("seed %d: %v was read before", seed, p)
-				}
-				if least.IsZero() || e.Received.Before(least) {
-					least = e.Received
 				}
 				seen[e.Message]++
 				return nil
 			}); err != nil {
 				t.Fatal(err)
-			}
-			if !least.Equal(oldest) {
-				t.Errorf("seed %d: the earliest past the mark is %s, not %s", seed, least, oldest)
 			}
 			mark = v.Mark()
 		}
@@ -173,9 +166,6 @@ func TestAViewHoldsNothingStoredAfterIt(t *testing.T) {
 	}
 	if got := readAll(t, next, Wanted{Past: first.Mark()}); !slices.Equal(got, []string{"2", "3"}) {
 		t.Errorf("past the first view: %v", got)
-	}
-	if at, err := next.EarliestPast(next.Mark()); err != nil || !at.IsZero() {
-		t.Errorf("past everything: %v %v", at, err)
 	}
 }
 
@@ -293,28 +283,75 @@ func TestOneReadServesReadersAtDifferentPlaces(t *testing.T) {
 	}
 }
 
-// The only segment there was, deleted, does not give its name to the next.
-func TestADeletedSegmentsNameIsNotGivenAgain(t *testing.T) {
+// A reader keeps its place by the segment's name, so no name is given twice:
+// not after the only segment there was is deleted, and not by a store begun
+// again the same day.
+func TestASegmentsNameIsNotGivenAgain(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	s, err := Open(t.TempDir(), Options{Cap: 1, Now: func() time.Time { return now }})
-	if err != nil {
+	given := map[string]bool{}
+	for range 3 {
+		s, err := Open(t.TempDir(), Options{Cap: 1, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 4 {
+			if _, err := s.Append(numbered(i, now)); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Seal(); err != nil {
+				t.Fatal(err)
+			}
+			name := s.Segments()[0].Name
+			if given[name] {
+				t.Fatalf("%s was given twice", name)
+			}
+			given[name] = true
+			if n, err := s.Apply(s.Retain()); err != nil || n != 1 {
+				t.Fatalf("deleted %d: %v", n, err)
+			}
+		}
+	}
+}
+
+// An older copy of the store put back ends before what was read of it. What
+// is written to it from then on stands where something else was read.
+func TestAPlaceTheStoreCannotBeAtIsNotTrusted(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	put := func(ns ...int) *View {
+		s, err := Open(dir, Options{Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		for _, n := range ns {
+			if _, err := s.Append(numbered(n, now)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v, err := s.View()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	put(1)
+	copied := filepath.Join(t.TempDir(), "copy")
+	if err := os.CopyFS(copied, os.DirFS(dir)); err != nil {
 		t.Fatal(err)
 	}
-	given := map[string]bool{}
-	for i := range 4 {
-		if _, err := s.Append(numbered(i, now)); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.Seal(); err != nil {
-			t.Fatal(err)
-		}
-		name := s.Segments()[0].Name
-		if given[name] {
-			t.Fatalf("%s was given twice", name)
-		}
-		given[name] = true
-		if n, err := s.Apply(s.Retain()); err != nil || n != 1 {
-			t.Fatalf("deleted %d: %v", n, err)
-		}
+	read := put(2, 3, 4).Mark()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(dir, os.DirFS(copied)); err != nil {
+		t.Fatal(err)
+	}
+	v := put(5)
+	if got := readAll(t, v, Wanted{Past: v.Trust(read)}); !slices.Contains(got, "5") {
+		t.Errorf("after an older copy was put back it reads %v", got)
+	}
+	if v.Trust(nil) != nil {
+		t.Error("a reader that kept no place has one")
 	}
 }

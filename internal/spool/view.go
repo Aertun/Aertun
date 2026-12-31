@@ -101,39 +101,22 @@ func (v *View) Mark() Mark {
 	return out
 }
 
-// EarliestPast is the earliest arrival among what is past a mark, and zero
-// when nothing is.
-func (v *View) EarliestPast(m Mark) (time.Time, error) {
-	var out time.Time
-	earlier := func(t time.Time) {
-		if out.IsZero() || t.Before(out) {
-			out = t
+// Trust is m without the places v cannot be at: a segment that ends before
+// what was read of it is not the one that was read, but an older copy put
+// back, or what is left once lines nobody counted were taken out. Such a
+// segment is read again from its start, for counting something twice is better than
+// passing it over.
+func (v *View) Trust(m Mark) Mark {
+	if m == nil {
+		return nil
+	}
+	out := make(Mark, len(m))
+	for name, at := range m {
+		if end, held := v.ends[name]; !held || at <= end {
+			out[name] = at
 		}
 	}
-	for _, seg := range v.segs {
-		from := m[seg.Name]
-		switch {
-		case from >= v.ends[seg.Name]:
-		case from == 0 && seg.Spanned:
-			earlier(seg.First)
-		default:
-			// Part of it was read, and only the rest counts.
-			err := v.lines(seg, from, func(at int64, line []byte) error {
-				var e struct {
-					Received time.Time `json:"received"`
-				}
-				if err := json.Unmarshal(line, &e); err != nil {
-					return fmt.Errorf("%s at byte %d: %w", seg.Name, at, err)
-				}
-				earlier(e.Received)
-				return nil
-			})
-			if err != nil {
-				return time.Time{}, err
-			}
-		}
-	}
-	return out, nil
+	return out
 }
 
 // placed is an event and where it stands.

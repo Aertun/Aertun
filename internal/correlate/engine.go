@@ -555,3 +555,24 @@ func Watermark(now time.Time, lateness time.Duration) time.Time {
 // long for a fast source and the right sort of wrong: closing late delays a
 // detection, closing early loses one.
 const Safe = 5 * time.Minute
+
+// Longest is the longest a window waits for late events when more of them
+// could only make it truer still: a caller that has the window decided again
+// for each that comes afterwards loses nothing by it. Without an end to it,
+// one source connected with a month of history would have every window of
+// every other wait for a month.
+const Longest = time.Hour
+
+// Until is up to when a rule's windows can be decided: as far back as the
+// slowest event so far would have come from, or as is usual where that is
+// measured, and no further back than Longest where that loses nothing.
+func (r Rule) Until(now time.Time, slowest time.Duration, usual time.Time) time.Time {
+	out := Watermark(now, max(slowest, Safe))
+	if usual.After(out) && !usual.After(now) {
+		out = usual
+	}
+	if soonest := Watermark(now, Longest); r.Grows() && soonest.After(out) {
+		out = soonest
+	}
+	return out
+}

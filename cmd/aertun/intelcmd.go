@@ -134,7 +134,7 @@ func liveIndicators(s *indicator.Set, now time.Time) *indicator.Set {
 func intelCatchUp(view *spool.View, set *indicator.Set, reg *finding.Register,
 	cursors map[string]time.Time, now time.Time) error {
 
-	_, _, _, through, err := intelSweep(view, notYetRead(reg, cursors, intelCursor),
+	_, _, _, through, err := intelSweep(view, notYetRead(view, reg, cursors, intelCursor),
 		liveIndicators(set, now), reg)
 	if err != nil {
 		return err

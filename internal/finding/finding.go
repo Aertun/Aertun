@@ -221,6 +221,11 @@ type Finding struct {
 	// has earned its place there.
 	Trial bool `json:"trial,omitempty"`
 
+	// Past marks a finding opened by looking back at what an earlier run
+	// passed over. Nobody was told of it, for what it is about was over; so
+	// the first time it happens after all it is new to whoever acts on it.
+	Past bool `json:"past,omitempty"`
+
 	// Technique are ATT&CK ids, for navigation. Never summed into a score;
 	// see internal/detect for why a coverage figure would be dishonest.
 	Technique []string `json:"technique,omitempty"`
@@ -433,7 +438,18 @@ type Register struct {
 	// has read. Kept with the findings and not beside them, so what was
 	// read and what it led to are written as one or not at all.
 	read map[string]map[string]int64
+	// windows are the correlated windows that are findings already, and when
+	// each ended. Here for the same reason: kept elsewhere, a run cut off
+	// between the two would count a window twice, or raise it for nobody.
+	windows map[string]time.Time
 }
+
+// Windows are the correlated windows that are findings already, by name,
+// with when each ended; nil when none are kept.
+func (r *Register) Windows() map[string]time.Time { return r.windows }
+
+// SetWindows keeps them.
+func (r *Register) SetWindows(w map[string]time.Time) { r.windows = w }
 
 // ReadTo is how much of each segment of the event store a producer has
 // read, and nil when it has kept no such place.
@@ -451,11 +467,13 @@ func (r *Register) SetReadTo(producer string, to map[string]int64) {
 	r.read[producer] = to
 }
 
-// Holds reports whether a finding like f is in the register, in whatever
+// Like is the finding f would be folded into, if there is one, in whatever
 // state.
-func (r *Register) Holds(f Finding) bool {
-	_, ok := r.byKey[Key(f.Kind, f.Source, f.Entity)]
-	return ok
+func (r *Register) Like(f Finding) (Finding, bool) {
+	if held, ok := r.byKey[Key(f.Kind, f.Source, f.Entity)]; ok {
+		return *held, true
+	}
+	return Finding{}, false
 }
 
 // NewRegister starts an empty one.
@@ -486,7 +504,13 @@ func (r *Register) Record(f Finding, at time.Time) (*Finding, bool) {
 		return &copied, true
 	}
 
-	existing.Last = at
+	// Forwards only. Events are not stored in the order they happened, and
+	// what decides whether a finding marked fixed has happened again is Last:
+	// an older event read late would close it over the newer one.
+	if at.After(existing.Last) {
+		existing.Last = at
+	}
+	existing.Past = existing.Past && f.Past
 	existing.Seen++
 	// The ring is the rule's as it stands now: a rule promoted out of trial
 	// takes what it has already found into the queue with it.

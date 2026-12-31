@@ -4,8 +4,14 @@
 package main
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -234,8 +240,9 @@ func TestLookingAgainFindsWhatWasPassedOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg.SetReadTo(detectCursor, v.Mark())
-	reg.SetReadTo(intelCursor, v.Mark())
+	for _, producer := range []string{detectCursor, intelCursor, correlateCursor} {
+		reg.SetReadTo(producer, v.Mark())
+	}
 	if err := finding.Save(findingsPath(root), reg, cursors); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +328,7 @@ func TestAWindowIsRaisedOnlyOnceItsFindingIsWritten(t *testing.T) {
 		t.Fatal("the run was meant to fail")
 	}
 	small := finding.NewRegister()
-	for _, producer := range []string{detectCursor, intelCursor} {
+	for _, producer := range []string{detectCursor, intelCursor, correlateCursor} {
 		small.SetReadTo(producer, reg.ReadTo(producer))
 	}
 	if err := finding.Save(findingsPath(root), small, cursors); err != nil {
@@ -330,5 +337,329 @@ func TestAWindowIsRaisedOnlyOnceItsFindingIsWritten(t *testing.T) {
 	runRules(t, root, rules)
 	if got := correlated(t, root); len(got) != 1 {
 		t.Errorf("the window the failed run found: %+v", got)
+	}
+}
+
+// pass is a run of the rules as the server does one.
+func pass(t *testing.T, root, rules string, again time.Duration) (*detectSummary, error) {
+	t.Helper()
+	sp, err := openSpool(root, spool.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	return detectPass(root, rules, 0, again, &Caller{Name: "somebody", Kind: audit.KindHuman}, sp)
+}
+
+// passedOver stores events and has every reader past them, as a version
+// before 0.2.3 could leave them.
+func passedOver(t *testing.T, root string, in []labelled) {
+	t.Helper()
+	appendEvents(t, root, in)
+	sp, err := openSpool(root, spool.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	v, err := sp.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, cursors, err := finding.Load(findingsPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, producer := range []string{detectCursor, intelCursor, correlateCursor} {
+		reg.SetReadTo(producer, v.Mark())
+	}
+	if err := finding.Save(findingsPath(root), reg, cursors); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func theFinding(t *testing.T, root, source, who string) finding.Finding {
+	t.Helper()
+	for _, f := range queue(t, root) {
+		if f.Source == source && f.Entity.Value == who {
+			return f
+		}
+	}
+	t.Fatalf("there is no finding of %s about %s", source, who)
+	return finding.Finding{}
+}
+
+func markFixed(t *testing.T, root, id string) {
+	t.Helper()
+	if err := cmdFinding(root, []string{"decide", id, "fixed", "--because", "password changed"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+}
+
+// A finding that came back after its fix stays open when an older event is
+// read after the newer one.
+func TestAnOlderEventReadLateDoesNotCloseAFinding(t *testing.T) {
+	root, rules := siemSite(t, failures("admin-dana", time.Now().UTC().Add(-5*time.Hour), 1))
+	runRules(t, root, rules)
+	began := time.Now().UTC()
+	older := arrived(began, failures("admin-dana", began.Add(-30*time.Minute), 1))
+	markFixed(t, root, theFinding(t, root, rule, "admin-dana").ID)
+	appendEvents(t, root, failures("admin-dana", time.Now().UTC(), 1))
+	runRules(t, root, rules)
+	appendEvents(t, root, older)
+	runRules(t, root, rules)
+	if f := theFinding(t, root, rule, "admin-dana"); f.State != finding.Open || f.Seen != 3 {
+		t.Errorf("it is %s and was seen %d times", f.State, f.Seen)
+	}
+}
+
+// Looking back tells nobody of what it opens. When that happens after all, in
+// whatever run, it is news.
+func TestWhatLookingBackOpenedIsNewsOnceItHappens(t *testing.T) {
+	root, rules := siemSite(t, failures("ordinary", closedWindow(), 1))
+	runRules(t, root, rules)
+	passedOver(t, root, failures("admin-dana", closedWindow().Add(-24*time.Hour), 1))
+	for i, want := range []int{0, 1, 0} {
+		again := time.Duration(0)
+		if i == 0 {
+			again = 72 * time.Hour
+		} else {
+			appendEvents(t, root, failures("admin-dana", time.Now().UTC().Add(-time.Minute), 1))
+		}
+		sum, err := pass(t, root, rules, again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sum.New) != want || sum.Opened != want {
+			t.Errorf("run %d gave the automations %d findings and opened %d, not %d", i+1, len(sum.New), sum.Opened, want)
+		}
+	}
+	if n := timesSeen(t, root, rule, "admin-dana"); n != 3 {
+		t.Errorf("counted %d times", n)
+	}
+}
+
+// What was passed over may be that a finding marked fixed was not.
+func TestLookingBackSeesThatAFixDidNotHold(t *testing.T) {
+	root, rules := siemSite(t, failures("admin-dana", closedWindow(), 2))
+	runRules(t, root, rules)
+	markFixed(t, root, theFinding(t, root, rule, "admin-dana").ID)
+	passedOver(t, root, failures("admin-dana", time.Now().UTC(), 1))
+	for range 2 {
+		if _, err := pass(t, root, rules, 72*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if f := theFinding(t, root, rule, "admin-dana"); f.State != finding.Open || f.Seen != 3 {
+			t.Errorf("it is %s and was seen %d times", f.State, f.Seen)
+		}
+	}
+}
+
+// A source collected once a day, beside one so busy and quick that the
+// average delay says nothing is ever late.
+func TestASlowSourceBesideABusyOneIsCorrelated(t *testing.T) {
+	root, rules := corrSite(t, nil)
+	var quick []labelled
+	for i := range 600 {
+		quick = append(quick, failures("ordinary", time.Now().UTC().Add(-time.Duration(620-i)*time.Minute), 1)...)
+	}
+	appendEvents(t, root, quick)
+	runRules(t, root, rules)
+	now := time.Now().UTC()
+	old := failures("admin-old", now.Add(-9*24*time.Hour), 5)
+	appendEvents(t, root, arrived(now, slices.Concat(old, failures("admin-dana", now.Add(-6*time.Hour).Truncate(15*time.Minute), 5))))
+	sum, err := pass(t, root, rules, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := correlated(t, root); len(got) != 1 || got[0].Entity.Value != "admin-dana" {
+		t.Errorf("five failures in one window, collected six hours later: %+v", got)
+	}
+	// Too old for a window to be decided again, and said.
+	if sum.Corr.Late != 5 || timesSeen(t, root, rule, "admin-old") != 5 {
+		t.Errorf("%d are said to be too old to correlate, and the rule saw %d", sum.Corr.Late, timesSeen(t, root, rule, "admin-old"))
+	}
+}
+
+// What is stored while a correlation is off is correlated once it is on.
+func TestWhatIsStoredWhileACorrelationIsOffIsCorrelatedAfterwards(t *testing.T) {
+	root, rules := corrSite(t, nil)
+	appendEvents(t, root, failures("ordinary", time.Now().UTC().Add(-30*time.Minute), 1))
+	runRules(t, root, rules)
+	ring := func(to string) {
+		if err := cmdDetect(root, []string{"ring", "corr.privileged-spray", to, "--because", "tuning", "--rules", rules}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ring("off")
+	late := closedWindow().Add(-5 * time.Hour)
+	appendEvents(t, root, arrived(late.Add(6*time.Minute), failures("admin-dana", late, 5)))
+	runRules(t, root, rules)
+	ring("live")
+	runRules(t, root, rules)
+	if got := correlated(t, root); len(got) != 1 || got[0].Seen != 1 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// The event store deleted and begun again is read from its start.
+func TestAStoreBegunAgainIsRead(t *testing.T) {
+	root, rules := siemSite(t, failures("ordinary", time.Now().UTC().Add(-2*time.Hour), 30))
+	runRules(t, root, rules)
+	if err := os.RemoveAll(spoolDir(root)); err != nil {
+		t.Fatal(err)
+	}
+	appendEvents(t, root, failures("admin-dana", time.Now().UTC(), 1))
+	runRules(t, root, rules)
+	runRules(t, root, rules)
+	if n := timesSeen(t, root, rule, "admin-dana"); n != 1 {
+		t.Errorf("an event of the new store was counted %d times", n)
+	}
+}
+
+// Whatever file a run cannot write, what it found reaches the automations
+// once and is counted once.
+func TestARunThatCannotWriteAFileLosesNothingItFound(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("nothing is read-only to this account")
+	}
+	root, rules := corrSite(t, nil)
+	runRules(t, root, rules)
+	if err := cmdDetect(root, []string{"suppress", rule, "actor=okta:admin-known", "--owner", "sam", "--because", "a test account",
+		"--until", time.Now().AddDate(0, 1, 0).Format("2006-01-02"), "--rules", rules}); err != nil {
+		t.Fatal(err)
+	}
+	appendEvents(t, root, slices.Concat(failures("admin-dana", closedWindow(), 5), failures("admin-known", closedWindow(), 1)))
+	// Aertun's own records first, so that they are not what fails.
+	sp, err := openSpool(root, spool.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeSelfEvents(root, sp, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeAgentEvents(root, sp, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sp.Close()
+	given := map[string]int{}
+	for _, mode := range []os.FileMode{0o500, 0o700} {
+		if err := os.Chmod(filepath.Dir(hitsPath(root)), mode); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := pass(t, root, rules, 0)
+		if (err != nil) != (mode == 0o500) {
+			t.Fatalf("with the directory at %o: %v", mode, err)
+		}
+		if sum != nil {
+			for _, f := range sum.New {
+				given[f.Source]++
+			}
+		}
+	}
+	// The rule on its own is in the trial ring, and tells nobody.
+	for source, want := range map[string][2]int{rule: {0, 5}, "corr.privileged-spray": {1, 1}} {
+		if got := [2]int{given[source], timesSeen(t, root, source, "admin-dana")}; got != want {
+			t.Errorf("%s was given to the automations %d times and counted %d times, not %d and %d", source, got[0], got[1], want[0], want[1])
+		}
+	}
+}
+
+// Indicators keep a place of their own, whichever command reads for them.
+func TestIndicatorsReadEverythingOnceHoweverTheyComeAndGo(t *testing.T) {
+	root, rules := siemSite(t, []labelled{went("sam", "203.0.113.9", 300, "connect")})
+	runRules(t, root, rules)
+	add := func(ip string) string {
+		if err := cmdIntel(root, []string{"add", ip, "--source", "cert"}); err != nil {
+			t.Fatal(err)
+		}
+		return intelID(t, root, ip)
+	}
+	id := add("203.0.113.9")
+	want := func(n int, what string) {
+		t.Helper()
+		if got := timesSeen(t, root, "intel/"+id, "sam"); got != n {
+			t.Errorf("%s: %d, not %d", what, got, n)
+		}
+	}
+	want(1, "looked for in what is held")
+	appendEvents(t, root, []labelled{went("sam", "203.0.113.9", 400, "connect")})
+	runRules(t, root, rules)
+	want(2, "stored late")
+	if err := cmdIntel(root, []string{"remove", id}); err != nil {
+		t.Fatal(err)
+	}
+	appendEvents(t, root, []labelled{went("sam", "198.51.100.77", 350, "connect")})
+	runRules(t, root, rules)
+	id = add("198.51.100.77")
+	want(1, "stored while there were none")
+	runRules(t, root, rules)
+	want(1, "and not twice")
+	appendEvents(t, root, []labelled{went("sam", "198.51.100.77", 450, "connect")})
+	add("192.0.2.200")
+	want(2, "read by the next adding")
+	runRules(t, root, rules)
+	want(2, "and not twice by the run after it")
+}
+
+// However many runs there are while events are stored in no order, they find
+// every window that one run over all of it finds, and count each once.
+func TestRunsInBetweenFindWhatOneRunFinds(t *testing.T) {
+	for _, condition := range []string{"gte: 3", "gte: 2", "lt: 2"} {
+		windows := 0
+		for seed := range uint64(3) {
+			rnd := rand.New(rand.NewPCG(seed, 5))
+			now := time.Now().UTC()
+			var all []labelled
+			for range 80 {
+				at := now.Add(-time.Duration(rnd.IntN(8*60)) * time.Minute)
+				received := at.Add(time.Duration(rnd.IntN(120)) * time.Second)
+				if received.After(now) {
+					received = now
+				}
+				all = append(all, arrived(received, failures(fmt.Sprintf("admin-%d", rnd.IntN(3)), at, 1))...)
+			}
+			run := func(batches func() int) (string, map[string]time.Time) {
+				root, rules := siemSite(t, nil)
+				put(t, rules+"/spray.yml", strings.Replace(sprayCorrelation, "gte: 5", condition, 1))
+				for i := 0; i < len(all); {
+					n := min(batches(), len(all)-i)
+					appendEvents(t, root, all[i:i+n])
+					i += n
+					if _, err := pass(t, root, rules, 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+				reg, _, err := finding.Load(findingsPath(root))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return root, reg.Windows()
+			}
+			one, want := run(func() int { return len(all) })
+			many, got := run(func() int { return 1 + rnd.IntN(12) })
+			windows += len(want)
+			for w := range want {
+				if _, ok := got[w]; !ok {
+					t.Errorf("%s, seed %d: %s was missed", condition, seed, w)
+				}
+			}
+			counted := 0
+			for _, f := range correlated(t, many) {
+				counted += f.Seen
+			}
+			if counted != len(got) {
+				t.Errorf("%s, seed %d: %d windows were counted %d times", condition, seed, len(got), counted)
+			}
+			for i := range 3 {
+				who := fmt.Sprintf("admin-%d", i)
+				if a, b := timesSeen(t, one, rule, who), timesSeen(t, many, rule, who); a != b {
+					t.Errorf("%s, seed %d: %s was counted %d times in one run and %d in many", condition, seed, who, a, b)
+				}
+			}
+		}
+		if windows == 0 {
+			t.Errorf("%s: there was no window to miss", condition)
+		}
 	}
 }
