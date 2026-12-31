@@ -54,7 +54,7 @@ func Known() []Source {
 }
 
 // openSession is what a log of sign-ins leaves out.
-const openSession = "what is done in a session that was already open"
+const openSession = "what is done in a session that was already open, or which of several tenants a record is from"
 
 // cloudTrail is AWS's API audit trail.
 func cloudTrail() Source {
@@ -125,8 +125,9 @@ func cloudTrail() Source {
 		// Delivery is documented as typically within about fifteen
 		// minutes of an API call, and batches rather than streams.
 		Lateness: 15 * time.Minute,
-		LeavesOut: "acts on the data itself, such as reading an object, unless the trail " +
-			"records data events, or that a program left running under another role is its doing",
+		LeavesOut: "acts on the data itself, such as reading an object, unless the trail records data " +
+			"events, what is typed in a shell it had opened, or that a program left running under another " +
+			"role is its doing",
 	}
 }
 
@@ -465,7 +466,8 @@ func kubernetesAudit() Source {
 		// The same request is the same thing asked for of the same object.
 		Digests:  []string{"objectRef as request"},
 		Lateness: 2 * time.Minute,
-		LeavesOut: "requests the audit policy does not log, or that a workload left running under another " +
+		LeavesOut: "requests the audit policy does not log, what is done in a shell, forward or watch " +
+			"already open, which cluster a request was made to, or that a workload left running under another " +
 			"account is its doing",
 	}
 }

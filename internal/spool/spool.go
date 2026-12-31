@@ -143,6 +143,11 @@ type Segment struct {
 	// skips files on, and the distinction is the package's whole thesis.
 	First time.Time `json:"first"`
 	Last  time.Time `json:"last"`
+	// Spanned says that they are the earliest and the latest arrival inside.
+	// Versions before 0.2.2 kept the first and the last line written, which
+	// are not the same once a clock is set back or a delivery waits for its
+	// store, and a reader then skipped the whole file.
+	Spanned bool `json:"spanned,omitempty"`
 	// Earliest and Latest are the event times inside, kept so a query for a
 	// period can skip a segment whose contents are entirely outside it
 	// without reading it. Advisory: a source with a wrong clock widens these
@@ -160,6 +165,18 @@ type Segment struct {
 
 // Sealed reports whether the segment is closed and digested.
 func (s Segment) Sealed() bool { return s.Digest != "" }
+
+// arrivedIn reports whether an arrival in [from, to) may be in the segment.
+// One not known to be spanned holds the arrivals of one day, which is all
+// that is said of it.
+func (s Segment) arrivedIn(from, to time.Time) bool {
+	first, last := s.First, s.Last
+	if !s.Spanned {
+		first = first.UTC().Truncate(24 * time.Hour)
+		last = first.Add(24*time.Hour - time.Nanosecond)
+	}
+	return (to.IsZero() || first.Before(to)) && (from.IsZero() || !last.Before(from))
+}
 
 // Hold pins segments against retention.
 type Hold struct {
@@ -407,7 +424,12 @@ func (s *Spool) AppendBatch(events []telemetry.Event) ([]string, error) {
 			buf = append(append(buf, lines[end]...), '\n')
 			seg.Events++
 			seg.Bytes += int64(len(lines[end])) + 1
-			seg.Last = e.Received
+			if e.Received.Before(seg.First) {
+				seg.First = e.Received
+			}
+			if e.Received.After(seg.Last) {
+				seg.Last = e.Received
+			}
 			if seg.Earliest.IsZero() || e.Time.Before(seg.Earliest) {
 				seg.Earliest = e.Time
 			}
@@ -512,7 +534,7 @@ func (s *Spool) ensure(at time.Time) error {
 	}
 	s.open = f
 	s.idx.Segments = append(s.idx.Segments,
-		Segment{Name: name, First: at, Last: at})
+		Segment{Name: name, First: at, Last: at, Spanned: true})
 	s.cur = len(s.idx.Segments) - 1
 	return nil
 }
@@ -738,10 +760,7 @@ func (s *Spool) RangeWhere(from, to time.Time, keep func(Segment) bool,
 	}
 	var reads []func(func(telemetry.Event) error) error
 	for _, seg := range s.Segments() {
-		if !to.IsZero() && !seg.First.Before(to) {
-			continue
-		}
-		if !from.IsZero() && seg.Last.Before(from) {
+		if !seg.arrivedIn(from, to) {
 			continue
 		}
 		if keep != nil && !keep(seg) {
@@ -803,10 +822,7 @@ func (s *Spool) RangeWhereEqual(from, to time.Time, field, value string,
 	}
 	var reads []func(func(telemetry.Event) error) error
 	for _, seg := range s.Segments() {
-		if !to.IsZero() && !seg.First.Before(to) {
-			continue
-		}
-		if !from.IsZero() && seg.Last.Before(from) {
+		if !seg.arrivedIn(from, to) {
 			continue
 		}
 		if keep != nil && !keep(seg) {

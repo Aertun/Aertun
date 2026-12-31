@@ -33,7 +33,8 @@ Version 0.2.2
     on, matched by the id AWS gives each, and in the role it had switched to
     in the console;
   - under another name, when an IAM user, a GitHub account or a GitHub app
-    that writes checks is renamed, and whatever the case of the letters.
+    that writes checks is renamed, and whatever the case of the letters in
+    AWS, GitHub, Azure, Entra ID and Google Cloud.
     Records stored by 0.2.1 do not carry the id a user keeps, or who had
     switched to a role: where only those show the identity, name its new name
     too;
@@ -84,10 +85,13 @@ Version 0.2.2
     and a sign-in at which Okta asked for more;
   - a delivery a server had taken and not stored when it was killed.
 
-* Security: a revocation proof judges each source that can fall silent by
-  itself: each AWS account and region, each GitHub organization, and each
-  repository whose webhook is its own.  Any event from another region passed
-  for a silent one still listening.  Where a key or a session it had made was
+* Security: a revocation proof judges by itself each source its records tell
+  apart: each AWS account and region, each GitHub organization, each
+  repository whose webhook is its own, each Google Cloud project and each
+  Azure subscription.  Any event from another region passed for a silent one
+  still listening.  Records of Kubernetes, Okta, Entra ID and Google Workspace
+  do not say which cluster or tenant they are from, so two of them collected
+  here count as one, and the proof says that they do not.  Where a key or a session it had made was
   at work has to have been listening too.  It covers only the time whose
   records can have arrived, by how late each system delivers, or is running
   now when that is later, and a log read from a file only to the file's last
@@ -102,7 +106,8 @@ Version 0.2.2
 * A revocation proof has a second version, at
   https://aertun.github.io/proof/revocation/v2.  It adds what the source
   leaves out (CloudTrail does not record reading an object unless data events
-  are on, and GitHub's webhooks do not say who cloned), what could not be
+  are on, Kubernetes what is done in a shell that was already open, and
+  GitHub's webhooks not who cloned), what could not be
   told, what was seen in the grace, where it only signed in, how far back what
   it opened in AWS was looked for, or that it was not, who a record names when
   that is not the identity itself, and a later use when one is known.  Proofs
@@ -180,6 +185,17 @@ Version 0.2.2
   not changed, because the log cannot be edited without showing it: if an
   address you gave one of these settings holds a secret, change that secret
   where it was issued.  Present since 0.1.0.
+
+* Security: a search of the stored events could pass over records it had been
+  asked for, and say nothing.  The store noted when the first and the last
+  line of a file had arrived, and skipped the file by those two, although lines
+  are not always written in the order they arrived: a delivery waits for its
+  store, a long collection ends after a webhook that came during it, or a clock
+  is set back.  A scheduled detection run, a hunt, a report and a proof read
+  that way, in every version so far.  The earliest and the latest arrival are
+  noted now, and a file an earlier version kept is read whole whenever its day
+  is asked about.  Nothing stored was lost, and a hunt finds what was passed
+  over.
 
 * Fixed: a hunt, a detection or a report running while events were being
   stored could read half of the line being written and fail.  A reader now

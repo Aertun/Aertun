@@ -645,10 +645,7 @@ func (s *Spool) Scan(from, to time.Time, fn func(*Row) error) error {
 		}
 	}
 	for _, seg := range s.Segments() {
-		if !to.IsZero() && !seg.First.Before(to) {
-			continue
-		}
-		if !from.IsZero() && seg.Last.Before(from) {
+		if !seg.arrivedIn(from, to) {
 			continue
 		}
 		if err := s.scanSegment(seg, from, to, fn); err != nil {

@@ -593,7 +593,8 @@ func (ev *RevocationEvidence) checks(uses []string) []Check {
 	switch {
 	case ev.old:
 	case ev.Opened != "":
-		noUse.Detail += fmt.Sprintf("; what is done in an AWS session it opened since %s counts as it", ev.Opened)
+		noUse.Detail += fmt.Sprintf("; what is done in an AWS session it opened since %s counts as it, "+
+			"where the opening is recorded in a log collected here", ev.Opened)
 	default:
 		noUse.Detail += "; what is done under another name, with something it had opened or made before, is not counted"
 	}
