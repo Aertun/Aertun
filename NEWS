@@ -540,8 +540,8 @@ Version 0.2.2
   repository whose webhook is its own, each Google Cloud project and each
   Azure subscription.  Any event from another region passed for a silent one
   still listening.  Records of Kubernetes, Okta, Entra ID and Google Workspace
-  do not say which cluster or tenant they are from, so two of them collected
-  here count as one, and the proof says that they do not.  Where a key or a session it had made was
+  are kept without the cluster or tenant they are from, so two of them
+  collected here count as one, and the proof says so.  Where a key or a session it had made was
   at work has to have been listening too.  It covers only the time whose
   records can have arrived, by how late each system delivers, or is running
   now when that is later, and a log read from a file only to the file's last

@@ -233,7 +233,7 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 			hear(from, e.Time)
 		}
 		said := became(e)
-		if e.Raw["event"] == "workflow_run" {
+		if e.Raw["event"] != "" && e.Raw["same_act"] != "" {
 			saidWho[from+" "+e.Raw["same_act"]] = true
 		}
 		request := ""
@@ -815,7 +815,7 @@ const (
 // in the name of whoever began the first, which may have been long before.
 func setOff(e telemetry.Event) bool {
 	_, attempt, _ := strings.Cut(e.Raw["same_act"], " attempt ")
-	return e.Raw["trigger"] == "workflow_run" && (e.Raw["event"] == "workflow_run" && (attempt == "" || attempt == "1") ||
+	return e.Raw["trigger"] == "workflow_run" && (e.Raw["event"] != "" && (attempt == "" || attempt == "1") ||
 		e.Raw["action"] == runBegan || e.Raw["action"] == runEnded)
 }
 
