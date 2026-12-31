@@ -337,19 +337,10 @@ func Shadow(v *Verified, sp *spool.Spool, opts ShadowOptions) (*ShadowResult, er
 		oldEngines = append(oldEngines, eng)
 	}
 
-	// The watermark, decided exactly as the run decides it: the worst
-	// lateness this store has ever seen (never less than correlate.Safe),
-	// or the spool's own measurement when it is later — so windows close
-	// on the same boundary the live correlations close on, and the
-	// rehearsal answers for the performance.
-	worst := sp.Lateness(1)
-	if worst < correlate.Safe {
-		worst = correlate.Safe
-	}
-	watermark := correlate.Watermark(now, worst)
-	if w := sp.Watermark(); w.After(watermark) && !w.After(now) {
-		watermark = w
-	}
+	// Decided exactly as the run decides it, so windows close on the same
+	// boundary the live correlations close on, and the rehearsal answers for
+	// the performance.
+	slowest, usual := sp.Lateness(1), sp.Watermark()
 
 	res := &ShadowResult{Pack: v.Manifest.ID, Version: v.Manifest.Version,
 		Days: days, From: now.Add(-time.Duration(days) * 24 * time.Hour),
@@ -416,7 +407,7 @@ func Shadow(v *Verified, sp *spool.Spool, opts ShadowOptions) (*ShadowResult, er
 	// not raise.
 	corrFired := map[string]int{}
 	for _, eng := range newEngines {
-		for _, h := range eng.Close(watermark) {
+		for _, h := range eng.Close(eng.Rule().Until(now, slowest, usual)) {
 			if !h.From.Before(res.From) {
 				corrFired[eng.Rule().ID]++
 			}
@@ -425,7 +416,7 @@ func Shadow(v *Verified, sp *spool.Spool, opts ShadowOptions) (*ShadowResult, er
 	}
 	oldCorrFired := map[string]int{}
 	for _, eng := range oldEngines {
-		for _, h := range eng.Close(watermark) {
+		for _, h := range eng.Close(eng.Rule().Until(now, slowest, usual)) {
 			if !h.From.Before(res.From) {
 				oldCorrFired[eng.Rule().ID]++
 			}

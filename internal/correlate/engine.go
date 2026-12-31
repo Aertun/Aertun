@@ -16,6 +16,8 @@ import (
 type Seen struct {
 	Rule  string
 	Event telemetry.Event
+	// New is the caller's to set: an event no earlier evaluation was given.
+	New bool
 }
 
 // Hit is a correlation that fired.
@@ -33,6 +35,18 @@ type Hit struct {
 	Severity telemetry.Severity `json:"severity,omitempty"`
 	// Sample is a few of the events, so somebody can see what this is.
 	Sample []telemetry.Event `json:"-"`
+	// New reports that one of the events it was decided over was new, so an
+	// earlier evaluation of the same window can have come out differently.
+	New bool `json:"-"`
+}
+
+func anyNew(in []Seen) bool {
+	for _, s := range in {
+		if s.New {
+			return true
+		}
+	}
+	return false
 }
 
 // MaxSample caps what a hit carries back.
@@ -337,7 +351,7 @@ func (e *Engine) temporal(key string, start int64, b *bucket, prior *closed) (Hi
 		h := Hit{
 			Rule: e.rule.Title, From: from, To: from.Add(e.rule.Timespan),
 			Severity: e.rule.Severity, Group: groupOf(key),
-			Rules: firedOrder(within),
+			Rules: firedOrder(within), New: anyNew(within),
 		}
 		for _, s := range within {
 			if len(h.Sample) < MaxSample {
@@ -440,6 +454,7 @@ func (e *Engine) evaluate(key string, start int64, b *bucket) (Hit, bool) {
 		To:       from.Add(e.rule.Timespan),
 		Severity: e.rule.Severity,
 		Group:    groupOf(key),
+		New:      anyNew(b.events),
 	}
 	ordered := append([]Seen(nil), b.events...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -540,3 +555,24 @@ func Watermark(now time.Time, lateness time.Duration) time.Time {
 // long for a fast source and the right sort of wrong: closing late delays a
 // detection, closing early loses one.
 const Safe = 5 * time.Minute
+
+// Longest is the longest a window waits for late events when more of them
+// could only make it truer still: a caller that has the window decided again
+// for each that comes afterwards loses nothing by it. Without an end to it,
+// one source connected with a month of history would have every window of
+// every other wait for a month.
+const Longest = time.Hour
+
+// Until is up to when a rule's windows can be decided: as far back as the
+// slowest event so far would have come from, or as is usual where that is
+// measured, and no further back than Longest where that loses nothing.
+func (r Rule) Until(now time.Time, slowest time.Duration, usual time.Time) time.Time {
+	out := Watermark(now, max(slowest, Safe))
+	if usual.After(out) && !usual.After(now) {
+		out = usual
+	}
+	if soonest := Watermark(now, Longest); r.Grows() && soonest.After(out) {
+		out = soonest
+	}
+	return out
+}

@@ -31,8 +31,6 @@ import (
 	"errors"
 	"runtime"
 	"sync"
-
-	"github.com/aertun/aertun/internal/telemetry"
 )
 
 // fanBuffer is how many events one segment's worker may hold ahead of the
@@ -68,8 +66,8 @@ func fanWorkers(segments int) int {
 // fanItem is one event on its way to the gatherer, or — as the last item on
 // the channel, and only then — the error that ended that segment's read
 // early.
-type fanItem struct {
-	ev  telemetry.Event
+type fanItem[T any] struct {
+	ev  T
 	err error
 }
 
@@ -95,8 +93,10 @@ var errFanStopped = errors.New("the read was stopped behind the worker's back")
 // fn is called by one goroutine — this one — always. The workers parse and
 // filter; only the gatherer runs caller code, so a caller's closures need
 // no synchronisation their sequential self did not have.
-func inOrder(reads []func(emit func(telemetry.Event) error) error,
-	fn func(telemetry.Event) error) error {
+//
+// T is telemetry.Event, or that and where it stands (view.go).
+func inOrder[T any](reads []func(emit func(T) error) error,
+	fn func(T) error) error {
 
 	if len(reads) < 2 {
 		// One segment has nothing to overlap, and it is the incremental
@@ -111,9 +111,9 @@ func inOrder(reads []func(emit func(telemetry.Event) error) error,
 		return nil
 	}
 
-	res := make([]chan fanItem, len(reads))
+	res := make([]chan fanItem[T], len(reads))
 	for i := range reads {
-		res[i] = make(chan fanItem, fanBuffer)
+		res[i] = make(chan fanItem[T], fanBuffer)
 	}
 	// Closed the moment the gatherer returns, for whatever reason, so every
 	// worker stops at its next line rather than parsing on for a consumer
@@ -133,9 +133,9 @@ func inOrder(reads []func(emit func(telemetry.Event) error) error,
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				err := reads[i](func(e telemetry.Event) error {
+				err := reads[i](func(e T) error {
 					select {
-					case res[i] <- fanItem{ev: e}:
+					case res[i] <- fanItem[T]{ev: e}:
 						return nil
 					case <-cancel:
 						return errFanStopped
@@ -146,7 +146,7 @@ func inOrder(reads []func(emit func(telemetry.Event) error) error,
 				}
 				if err != nil {
 					select {
-					case res[i] <- fanItem{err: err}:
+					case res[i] <- fanItem[T]{err: err}:
 					case <-cancel:
 					}
 				}
