@@ -6,10 +6,12 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aertun/aertun/internal/audit"
 	"github.com/aertun/aertun/internal/mcp"
 	"github.com/aertun/aertun/internal/proof"
 	"github.com/aertun/aertun/internal/proofstore"
@@ -334,5 +336,41 @@ func TestTheSamePersonUnderAnotherRoleIsNoted(t *testing.T) {
 	g.samePerson(telemetry.Event{Time: time.Now()}, at+"Admin_3c4d/Dana@acme.example")
 	if len(g.notes) != 1 || !strings.Contains(g.notes[0], "Admin_3c4d") {
 		t.Errorf("noted %q", g.notes)
+	}
+}
+
+// What an agent did past the coding-agent hook or the proxy since it was
+// stopped refutes, and what it did there before is no witness: it can be
+// started without them.
+func TestAnAgentAtWorkPastTheHookIsRefuted(t *testing.T) {
+	for name, c := range map[string]struct {
+		before, after string
+		outcome       audit.Outcome
+		want          proof.Verdict
+	}{
+		"only before":        {"hook.guarded", "", audit.Success, proof.Inconclusive},
+		"at work since":      {"proxy.call", "hook.guarded", audit.Success, proof.Refuted},
+		"denied by a policy": {"proxy.call", "proxy.call", audit.Denied, proof.Inconclusive},
+	} {
+		root := reconcileSite(t)
+		did := func(action string, outcome audit.Outcome) {
+			if action == "" {
+				return
+			}
+			if err := recordE(root, audit.Record{Action: action, Resource: "/work", Outcome: outcome, Principal: "aertun-guard",
+				Kind: audit.KindAI, Model: "x", Detail: map[string]string{"agent": "triage-bot", "tool": "Bash"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		did(c.before, audit.Success)
+		if err := cmdAgent(root, []string{"disable", "triage-bot", "--why", "drill"}); err != nil {
+			t.Fatal(err)
+		}
+		did(c.after, c.outcome)
+		st, _ := revocationProof(t, root, "--agent", "triage-bot", "--grace", "0s")
+		if ev := st.Predicate.Revocation; st.Predicate.Verdict != c.want || len(ev.Sources) == 0 ||
+			!slices.ContainsFunc(ev.Sources, func(s proof.RevocationSource) bool { return s.Source == guardSource && s.Account }) {
+			t.Errorf("%s: %s %+v", name, st.Predicate.Verdict, ev.Sources)
+		}
 	}
 }

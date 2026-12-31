@@ -475,7 +475,8 @@ func sayable(s string) string {
 func (g *revokeEvidence) ownLog(events []audit.Event, name string) {
 	for _, e := range events {
 		call := e.Action == "mcp.call" && e.Detail["agent"] == name
-		if !call && (e.Principal != name || e.Kind != audit.KindAI) {
+		beside := besideIt[e.Action] && e.Detail["agent"] == name
+		if !call && !beside && (e.Principal != name || e.Kind != audit.KindAI) {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, e.At)
@@ -485,7 +486,13 @@ func (g *revokeEvidence) ownLog(events []audit.Event, name string) {
 		// A call that passed the gate and then failed was let in; a token
 		// exchange that failed gave out nothing.
 		refused := e.Outcome == audit.Denied || !call && e.Outcome != audit.Success
-		g.acts = append(g.acts, act{source: SelfSource, id: "aertun:" + name, at: at, refused: refused})
+		from := SelfSource
+		if beside {
+			from = guardSource
+		}
+		// A call one of the proxy's rules denied is no sign of the stop.
+		g.acts = append(g.acts, act{source: from, id: "aertun:" + name, at: at,
+			refused: refused && !beside, unclear: refused && beside})
 	}
 }
 
@@ -524,7 +531,8 @@ func (g *revokeEvidence) before(a act) bool {
 func (g *revokeEvidence) witnesses() []string {
 	out := slices.Clone(g.followed)
 	for _, a := range g.acts {
-		if g.before(a) && !a.aside && a.source != otelSource && a.source != SelfSource && !slices.Contains(out, a.source) {
+		if g.before(a) && !a.aside && a.source != otelSource && a.source != SelfSource && a.source != guardSource &&
+			!slices.Contains(out, a.source) {
 			out = append(out, a.source)
 		}
 	}
@@ -567,6 +575,7 @@ func (g *revokeEvidence) weigh(root string, win revoke.Window, events []audit.Ev
 	wa := revoke.New(win, g.watched)
 	// The agents' own telemetry is their word about themselves.
 	wa.Account(otelSource)
+	wa.Account(guardSource)
 	if agent {
 		wa.Complete(SelfSource)
 	}
@@ -738,6 +747,13 @@ var takesBack = []string{"DeleteUser", "DeleteLoginProfile", "UpdateLoginProfile
 // credentialIDs are where a record names a service credential, an SSH key or
 // a certificate, which no record of its use does.
 var credentialIDs = []string{"made_service_id", "made_ssh_id", "made_cert_id", "named_service_id", "named_ssh_id", "named_cert_id"}
+
+// guardSource is what an agent did past the coding-agent hook and the MCP
+// proxy. An agent can be started without either, so their silence shows
+// nothing, and what they saw since the stop refutes.
+const guardSource = "aertun/guard"
+
+var besideIt = map[string]bool{"hook.guarded": true, "proxy.call": true}
 
 // longestSession is the longest an AWS session lasts: a federated user's.
 // signedInFor is the longest a sign-in to the console does, whatever becomes
