@@ -240,7 +240,7 @@ func proofRevocation(root string, args []string) error {
 	in.Opened = seen.opened()
 	if len(in.Sources) > proof.MaxRevocationSources {
 		return fmt.Errorf("%d sources saw these identities; a proof lists at most %d — watch "+
-			"fewer identities", len(in.Sources), proof.MaxRevocationSources)
+			"fewer identities, or look less far back with --lookback", len(in.Sources), proof.MaxRevocationSources)
 	}
 	for _, s := range in.Sources {
 		line(map[string]any{"source": s.Source, "quiet": s.Quiet, "of": in.Stretches,

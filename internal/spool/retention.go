@@ -456,5 +456,10 @@ func (s *Spool) Watermark() time.Time {
 	if newest.IsZero() {
 		return time.Time{}
 	}
+	// What arrived while the clock here ran ahead says nothing of how far
+	// the others have come.
+	if now := s.opt.Now(); newest.After(now) {
+		newest = now
+	}
 	return newest.Add(-s.Lateness(0.99))
 }

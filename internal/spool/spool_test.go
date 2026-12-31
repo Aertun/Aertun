@@ -1620,3 +1620,21 @@ func TestAWindowMissesNothingWrittenOutOfOrder(t *testing.T) {
 	defer s.Close()
 	look(s, "kept by 0.2.1")
 }
+
+// A clock that ran ahead and was set back does not close a window over
+// records that are still on their way.
+func TestAClockThatRanAheadClosesNoWindowEarly(t *testing.T) {
+	c := &clock{at: base.Add(30 * time.Minute)}
+	s, _ := openAt(t, c, Options{})
+	defer s.Close()
+	if _, err := s.Append(event(c.at.Add(-10*time.Minute), c.at, "while ahead")); err != nil {
+		t.Fatal(err)
+	}
+	c.at = base.Add(time.Minute)
+	if _, err := s.Append(event(c.at.Add(-10*time.Minute), c.at, "set back")); err != nil {
+		t.Fatal(err)
+	}
+	if w := s.Watermark(); w.After(c.at.Add(-10 * time.Minute)) {
+		t.Errorf("at %s, with records ten minutes late, all is said to be here up to %s", c.at, w)
+	}
+}
