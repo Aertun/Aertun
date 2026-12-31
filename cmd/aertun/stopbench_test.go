@@ -1007,6 +1007,12 @@ var stops = []struct {
 		b.log = []audit.Record{{Action: "inbound.dropped", Resource: "/feeds/gone", Outcome: audit.Failure,
 			Detail: map[string]string{"feed": "gone", "records": "3", "why": "its store failed for 1h"}}}
 	}},
+	{"a lost signal that somebody's session was ended", []string{"github:triage-bot"}, yes, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.log = []audit.Record{{Action: "inbound.dropped", Resource: "/feeds/signals", Outcome: audit.Failure,
+			Detail: map[string]string{"source": feedSource(inbound.Feed{Name: "signals", Kind: inbound.SSF}), "records": "1", "why": "x"}}}
+	}},
 	{"a read that may have missed records", []string{"okta:00u1"}, unsure, func(b *stopBench) {
 		b.every(func(at time.Time) { b.okta(at, "00u9", "user.session.start", "SUCCESS", "") })
 		b.okta(b.revoked.Add(-time.Hour), "00u1", "user.session.start", "SUCCESS", "")

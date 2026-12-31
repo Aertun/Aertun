@@ -1055,6 +1055,9 @@ func (g *revokeEvidence) theirs(source string) bool {
 // feedSource is the source a feed's deliveries are stored as.
 func feedSource(f inbound.Feed) string {
 	switch {
+	case f.Kind == inbound.SSF || f.Kind == inbound.AuditStream:
+		// What others say of somebody, and another site's log.
+		return feedSourceName(f)
 	case f.Kind == inbound.Okta:
 		return "okta/system"
 	case f.Kind == inbound.GitHub && f.Mapping == "github/audit":
@@ -1077,8 +1080,9 @@ func (g *revokeEvidence) givenUp(root string, from time.Time, events []audit.Eve
 		}
 		name := strings.TrimPrefix(e.Resource, "/feeds/")
 		source := e.Detail["source"]
-		if source == "" {
-			source = feedSource(feeds[name])
+		f, known := feeds[name]
+		if source == "" && known {
+			source = feedSource(f)
 		}
 		if w := g.witnesses(); source == "" && len(w) > 0 {
 			// Of a feed since removed, by a version that did not say which
