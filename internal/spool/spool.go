@@ -66,6 +66,7 @@ package spool
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -510,25 +511,20 @@ func (s *Spool) ensure(at time.Time) error {
 			return err
 		}
 	}
-	// A name that already exists on disk is not a name to reuse. The count
-	// is only a starting point: retention applying a plan shrinks the index,
-	// and a writer rolling its next segment against that shrunken index
-	// would compute the name of a file still on disk — appending today's
-	// events into a sealed segment of the same day, whose digest then
-	// matches nothing and whose events are counted twice. Existing files win
-	// over the count, always; called under the writer's lock, where the
-	// check and the create cannot interleave with another writer's.
-	seq := len(s.idx.Segments)
-	var name string
-	for {
-		name = fmt.Sprintf("%s-%04d.jsonl", at.UTC().Format("20060102"), seq)
-		if _, serr := os.Stat(filepath.Join(s.dir, name)); os.IsNotExist(serr) {
-			break
-		}
-		seq++
+	// A name is never given twice. The number is the count of segments, for
+	// whoever lists the directory, and retention makes that fall; the letters
+	// after it are chance. A reader keeps its place by name (Mark), and would
+	// take a second file of one name for the one it has read, whether the
+	// first was deleted by retention or the whole store was begun again. And
+	// appending today's events into a file still on disk that the index no
+	// longer knows would leave a digest that matches nothing: O_EXCL.
+	var salt [4]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return err
 	}
+	name := fmt.Sprintf("%s-%04d-%x.jsonl", at.UTC().Format("20060102"), len(s.idx.Segments), salt)
 	f, err := os.OpenFile(filepath.Join(s.dir, name),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}

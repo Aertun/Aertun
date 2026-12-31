@@ -43,7 +43,8 @@ import (
 // MaxIndicators bounds how many are held.
 const MaxIndicators = 500_000
 
-// intelCursor is how far arriving events have been checked.
+// intelCursor is the name the place events have been checked to is kept
+// under.
 const intelCursor = "intel"
 
 func intelPath(root string) string {
@@ -96,21 +97,21 @@ func intelFinding(h indicator.Hit, e telemetry.Event) finding.Finding {
 			Tainted: true}}}
 }
 
-// intelSweep reads events for a set of indicators and records what it
-// finds. from and to bound arrival; zero to means no upper bound. It
-// returns events read, hits, findings opened and the latest arrival seen.
-func intelSweep(sp *spool.Spool, set *indicator.Set, reg *finding.Register,
-	from, to time.Time) (events, hits, opened int, through time.Time,
-	err error) {
+// intelSweep reads the events of a view that are wanted for a set of
+// indicators and records what it finds, as what happened before anybody
+// looked: the automations are given it when it happens again. It returns
+// events read, hits, findings opened and the latest arrival seen.
+func intelSweep(view *spool.View, wanted spool.Wanted, set *indicator.Set, reg *finding.Register) (
+	events, hits, opened int, through time.Time, err error) {
 
-	err = sp.Range(from, to, func(e telemetry.Event) error {
+	err = view.Read([]spool.Wanted{wanted}, func(_ spool.Place, e telemetry.Event) error {
 		events++
-		if e.Received.After(through) {
-			through = e.Received
-		}
+		through = later(through, e.Received)
 		for _, h := range set.Match(e) {
 			hits++
-			if _, isNew := reg.Record(intelFinding(h, e), e.Time); isNew {
+			f := intelFinding(h, e)
+			f.Past = true
+			if _, isNew := reg.Record(f, e.Time); isNew {
 				opened++
 			}
 		}
@@ -130,24 +131,22 @@ func liveIndicators(s *indicator.Set, now time.Time) *indicator.Set {
 	return indicator.NewSet(keep)
 }
 
-// intelCatchUp checks events that arrived since the last check against
-// everything still believed, and moves the cursor. Called with the
+// intelCatchUp checks what of a view has not been checked yet against
+// everything still believed, and moves the place kept. Called with the
 // register locked and loaded.
-func intelCatchUp(sp *spool.Spool, set *indicator.Set, reg *finding.Register,
-	cursors map[string]time.Time, now time.Time) (events, hits, opened int,
-	err error) {
+func intelCatchUp(view *spool.View, set *indicator.Set, reg *finding.Register,
+	cursors map[string]time.Time, now time.Time) error {
 
-	from := cursors[intelCursor]
-	if !from.IsZero() {
-		from = from.Add(time.Nanosecond)
+	_, _, _, through, err := intelSweep(view, notYetRead(view, reg, cursors, intelCursor),
+		liveIndicators(set, now), reg)
+	if err != nil {
+		return err
 	}
-	var through time.Time
-	events, hits, opened, through, err = intelSweep(sp, liveIndicators(set, now),
-		reg, from, time.Time{})
-	if err == nil && !through.IsZero() {
-		cursors[intelCursor] = through
+	if !through.IsZero() {
+		cursors[intelCursor] = later(cursors[intelCursor], through)
 	}
-	return
+	reg.SetReadTo(intelCursor, view.Mark())
+	return nil
 }
 
 // intelResult is what adding indicators did.
@@ -226,15 +225,15 @@ func takeIndicators(root string, caller *Caller, in []indicator.Indicator,
 				old.Add(i)
 			}
 		}
-		if _, _, _, err := intelCatchUp(sp, old, reg, cursors, now); err != nil {
+		view, verr := sp.View()
+		if verr != nil {
+			return res, verr
+		}
+		if err := intelCatchUp(view, old, reg, cursors, now); err != nil {
 			return res, err
 		}
-		upTo := cursors[intelCursor]
-		if !upTo.IsZero() {
-			upTo = upTo.Add(time.Nanosecond)
-		}
-		res.Events, res.Hits, res.Opened, _, err = intelSweep(sp,
-			indicator.NewSet(fresh), reg, time.Time{}, upTo)
+		res.Events, res.Hits, res.Opened, _, err = intelSweep(view,
+			spool.Wanted{}, indicator.NewSet(fresh), reg)
 		if err != nil {
 			return res, err
 		}

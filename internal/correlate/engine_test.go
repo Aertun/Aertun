@@ -178,3 +178,32 @@ func TestAPairAlreadyReportedDoesNotFireAgainFromTheNextWindow(t *testing.T) {
 			"second occurrence, not a repeat of the first: %+v", len(hits), hits)
 	}
 }
+
+// A source connected with a month of history does not have every window wait
+// a month. Only a rule more events could make untrue waits for the slowest.
+func TestAWindowWaitsOnlyWhereWaitingGainsSomething(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	month := 30 * 24 * time.Hour
+	for _, c := range []struct {
+		name    string
+		rule    Rule
+		slowest time.Duration
+		usual   time.Duration
+		waits   time.Duration
+	}{
+		{"five or more, quick sources", Rule{Type: EventCount, Test: Test{"gte", 5}}, time.Second, time.Second, time.Second},
+		{"five or more, one usually twenty minutes late", Rule{Type: EventCount, Test: Test{"gte", 5}}, month, 20 * time.Minute, 20 * time.Minute},
+		{"five or more, after a month of history", Rule{Type: EventCount, Test: Test{"gte", 5}}, month, month, Longest},
+		{"more than five kinds, after a month of history", Rule{Type: ValueCount, Test: Test{"gt", 5}}, month, month, Longest},
+		{"both, after a month of history", Rule{Type: Temporal}, month, month, Longest},
+		{"one then the other, after a month of history", Rule{Type: TemporalOrdered}, month, month, Longest},
+		{"fewer than five", Rule{Type: EventCount, Test: Test{"lt", 5}}, month, month, month},
+		{"five or fewer", Rule{Type: EventCount, Test: Test{"lte", 5}}, month, month, month},
+		{"exactly five", Rule{Type: EventCount, Test: Test{"eq", 5}}, month, month, month},
+		{"a store that is quiet", Rule{Type: EventCount, Test: Test{"gte", 5}}, time.Second, 40 * time.Hour, Safe},
+	} {
+		if got := now.Sub(c.rule.Until(now, c.slowest, now.Add(-c.usual))); got != c.waits {
+			t.Errorf("%s: it waits %s, not %s", c.name, got, c.waits)
+		}
+	}
+}
