@@ -205,6 +205,45 @@ func TestACheckpointLeavesTimeForLateRecords(t *testing.T) {
 
 // A vendor renames a field: the records stop mapping, and that is said,
 // with the field, instead of the source going quiet.
+func TestTheFirstCheckpointIsWrittenAsTheToolWritesOne(t *testing.T) {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	for _, x := range []struct{ layout, was, want string }{
+		{"", "", "2026-12-30T09:00:00Z"},
+		{"epoch-ms", "", "1798621200000"},
+		{"epoch-s", "", "1798621200"},
+		{"epoch-s", "2026-12-29T09:00:00Z", "1798534800"},
+		{"epoch-s", "1798621200", ""},
+		{"", "2026-12-29T09:00:00Z", ""},
+	} {
+		if got, ok := firstMark(x.layout, x.was, now); got != x.want || ok != (x.want != "") {
+			t.Errorf("%q after %q begins at %q, want %q", x.layout, x.was, got, x.want)
+		}
+	}
+}
+
+// Reads overlap, and a record nobody could read is in more than one of them.
+// It is one record that could not be read, and not one more at every read.
+func TestAnUnreadableRecordInTheOverlapIsKeptOnce(t *testing.T) {
+	now := time.Now().UTC()
+	page := "[" + strings.Replace(oktaEvent("bad", "dana", "SUCCESS", now.Add(-62*time.Minute)), `"outcome":{"result":"SUCCESS"},`, "", 1) + "," +
+		oktaEvent("e1", "sam", "SUCCESS", now.Add(-time.Hour)) + "]"
+	root := collectSite(t, &fakeTool{answer: func(r *http.Request) (int, string, http.Header) {
+		if r.URL.Path != "/api/v1/logs" {
+			return 200, "[]", nil
+		}
+		return 200, page, nil
+	}})
+	for range 3 {
+		if err := cmdCollect(root, []string{"run", "okta/system"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := deadLetters(root).Summary("okta/system")
+	if status, _ := loadCollectStatus(root); err != nil || held.Held != 1 || status["okta/system"].Missed != 0 {
+		t.Errorf("%d held after three reads of one, and the last read missed %d: %v", held.Held, status["okta/system"].Missed, err)
+	}
+}
+
 func TestARenamedFieldIsAMissWithItsNameAndNotAQuietSource(t *testing.T) {
 	now := time.Now().UTC()
 	renamed := strings.ReplaceAll(oktaEvent("e1", "dana", "SUCCESS", now),

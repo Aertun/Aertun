@@ -102,6 +102,7 @@ func cloudTrail() Source {
 			// Whose credential a call made, and in which account.
 			"requestParameters.userName as made_for",
 			"requestParameters.targetPrincipal as made_in",
+			"requestParameters.roleArn as asked_role",
 			// A session is taken to the console under its own name with
 			// another key, and a person switching role there is named by the
 			// role and only here by themselves.
@@ -231,6 +232,8 @@ func azureActivity() Source {
 		Keep: []string{"operationName.value as operation", "status.value as status", "level",
 			"resourceGroupName", "subscriptionId", "category.value as category"},
 		Lateness: 20 * time.Minute,
+		LeavesOut: "reads, acts on the data itself, or what was done with a key of a resource or with a " +
+			"managed identity it could use",
 	}
 }
 
@@ -312,8 +315,12 @@ func gcpAudit() Source {
 			"protoPayload.authenticationInfo.principalEmail"},
 		Keep: []string{"protoPayload.methodName",
 			"protoPayload.serviceName", "protoPayload.status.message",
-			"resource.type", "severity", "logName"},
+			"resource.type", "severity", "logName",
+			// Which key a call made, as the call that deletes it names it.
+			"protoPayload.response.name as made_name"},
 		Lateness: 10 * time.Minute,
+		LeavesOut: "acts on the data itself unless data access logs are on, or that a program left " +
+			"running under a service account is its doing",
 	}
 }
 
@@ -361,7 +368,8 @@ func crowdstrikeDetections() Source {
 		Keep: []string{"max_severity_displayname", "status",
 			"behaviors.tactic", "behaviors.technique",
 			"behaviors.pattern_disposition", "device.platform_name"},
-		Lateness: 2 * time.Minute,
+		Lateness:  2 * time.Minute,
+		LeavesOut: "whatever Falcon raised no detection for",
 	}
 }
 
@@ -380,7 +388,8 @@ func jamfEvents() Source {
 			"webhook.webhookEvent"},
 		Keep: []string{"webhook.webhookEvent", "event.deviceName",
 			"event.osVersion", "event.model", "event.serialNumber"},
-		Lateness: 10 * time.Minute,
+		Lateness:  10 * time.Minute,
+		LeavesOut: "what is done on a device or in Jamf Pro that sends no event",
 	}
 }
 
@@ -401,9 +410,14 @@ func githubAudit() Source {
 		Observables: map[telemetry.ObservableKind]string{
 			telemetry.ObservableIP: "actor_ip",
 		},
-		Require:  []string{"@timestamp", "actor", "action"},
-		Keep:     []string{"action", "repo", "org", "business", "actor_ip"},
+		Require: []string{"@timestamp", "actor", "action"},
+		Keep: []string{"action", "repo", "org", "business", "actor_ip",
+			// The number behind a login, which outlasts the login; which key
+			// was added and whose it is; and which run ended, begun when.
+			"actor_id", "user", "fingerprint", "started_at", "run_attempt", "event as trigger"},
 		Lateness: 5 * time.Minute,
+		LeavesOut: "clones, fetches and pushes unless Git events are collected with it, or what an app, " +
+			"a key or a token it set up does",
 	}
 }
 
@@ -421,8 +435,8 @@ func githubWebhook() Source {
 			"follows", "trigger", "delivery", "sha256", "actor_id", "deploy_key",
 			"via", "app_id", "acted_at", "said_at", "same_act", "rerun", "hook_repo"},
 		Lateness: time.Minute,
-		LeavesOut: "clones and fetches, events the webhook is not set to send, a delivery that did " +
-			"not reach this program or not with the right signature, or what an app or a key it set up does",
+		LeavesOut: "clones and fetches, who cancelled a run, events the webhook is not set to send, a delivery " +
+			"that did not get here or not with the right signature, or what an app or a key it set up does",
 	}
 }
 
@@ -445,10 +459,14 @@ func kubernetesAudit() Source {
 			"verb"},
 		Keep: []string{"verb", "objectRef.resource",
 			"objectRef.namespace", "objectRef.name",
-			"responseStatus.code", "annotations"},
+			"responseStatus.code", "annotations",
+			// One request is recorded at each stage of it, under one id.
+			"auditID as same_act", "objectRef.subresource as subresource"},
 		// The same request is the same thing asked for of the same object.
 		Digests:  []string{"objectRef as request"},
 		Lateness: 2 * time.Minute,
+		LeavesOut: "requests the audit policy does not log, or that a workload left running under another " +
+			"account is its doing",
 	}
 }
 
@@ -468,7 +486,8 @@ func cloudflareFirewall() Source {
 		Require: []string{"datetime", "clientIP", "action"},
 		Keep: []string{"action", "ruleId", "source",
 			"clientCountry", "clientAsn", "clientRequestHTTPMethodName"},
-		Lateness: 3 * time.Minute,
+		Lateness:  3 * time.Minute,
+		LeavesOut: "requests no firewall rule matched",
 	}
 }
 
@@ -510,9 +529,10 @@ func slackAudit() Source {
 			telemetry.ObservableIP:    "context.ip_address",
 			telemetry.ObservableEmail: "actor.user.email",
 		},
-		Require:  []string{"date_create", "actor.user.id", "action"},
-		Keep:     []string{"action", "entity.type", "context.ua"},
-		Lateness: 10 * time.Minute,
+		Require:   []string{"date_create", "actor.user.id", "action"},
+		Keep:      []string{"action", "entity.type", "context.ua"},
+		Lateness:  10 * time.Minute,
+		LeavesOut: "messages and reads, or what an app or a token it set up does",
 	}
 }
 
@@ -572,6 +592,8 @@ func linuxAuditd() Source {
 		Keep: []string{"type", "exe", "auid", "uid", "res", "key",
 			"comm", "tty", "syscall", "addr", "port"},
 		Lateness: time.Minute,
+		LeavesOut: "what no audit rule watches, or that a program left running under another account is " +
+			"its doing",
 	}
 }
 
@@ -594,7 +616,8 @@ func evmLogs() Source {
 			"log_index", "arg0_name", "arg0", "arg1_name", "arg1",
 			"arg2_name", "arg2"},
 		// A block is final in minutes, and an explorer indexes behind it.
-		Lateness: 10 * time.Minute,
+		Lateness:  10 * time.Minute,
+		LeavesOut: "what a contract does without emitting an event",
 	}
 }
 
@@ -685,7 +708,8 @@ func openaiAudit() Source {
 			"service_account", "login_error"},
 		// The log is written as the action happens; a few minutes covers a
 		// batched read.
-		Lateness: 5 * time.Minute,
+		Lateness:  5 * time.Minute,
+		LeavesOut: "requests to the models, or what is done with a key it made",
 	}
 }
 
@@ -730,7 +754,8 @@ func anthropicAudit() Source {
 			"role_now", "role_was", "invite", "auth_method", "mfa_method"},
 		// Activities are queryable within a minute of occurring; the read
 		// is scheduled, so two minutes covers it.
-		Lateness: 2 * time.Minute,
+		Lateness:  2 * time.Minute,
+		LeavesOut: "requests to the models, or what is done with a key it made",
 	}
 }
 
@@ -771,7 +796,8 @@ func litellmRequests() Source {
 			"error_information.error_class", "error_information.error_code"},
 		// The logger batches and flushes every five seconds by default
 		// (DEFAULT_FLUSH_INTERVAL_SECONDS); a minute covers a slow flush.
-		Lateness: time.Minute,
+		Lateness:  time.Minute,
+		LeavesOut: "requests that do not go through the gateway",
 	}
 }
 
@@ -805,6 +831,7 @@ func wazuhAlerts() Source {
 			"data.srcport as srcport", "data.dstip as dstip", "syscheck.event as fim_event", "full_log"},
 		// The integrator hands an alert over as it is written; alerts.json
 		// collected by file is as late as the collection.
-		Lateness: 2 * time.Minute,
+		Lateness:  2 * time.Minute,
+		LeavesOut: "whatever no Wazuh rule raised an alert for",
 	}
 }

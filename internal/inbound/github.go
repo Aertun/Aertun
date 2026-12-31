@@ -26,7 +26,9 @@ import (
 // when the event happened: a comment that was deleted carries when it was
 // written, and a commit carries whatever its author's clock, or its author,
 // put there. A delivery can only arrive after what it reports, so its
-// arrival never puts an act before a stop it came after.
+// arrival never puts an act before a stop it came after. When something just
+// written says it was written is kept beside that, and can put an act in
+// doubt and not before a stop.
 //
 // Who did it is the sender, except in the events that report what followed
 // from somebody's act. GitHub names the person whose push started a workflow
@@ -36,9 +38,9 @@ import (
 // header is outside the signature, and one changed on the way would turn a
 // push into a job nobody did.
 //
-// A run started again is the act of whoever asked for it, which GitHub
-// names beside the first run's author, and it was asked for when that attempt
-// began. An app acting with a person's token is named beside the person.
+// A run is the act of whoever asked for it, which GitHub names beside the
+// first run's author when it was started again, and it was asked for when that
+// attempt began. An app acting with a person's token is named beside the person.
 
 var gitHubEvent = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
@@ -107,11 +109,15 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 	// Only of the thing being made: a person closing what an app opened is
 	// the person.
 	made := map[string]viaApp{"created": p.Comment, "submitted": p.Review, "opened": p.Issue}[p.Action]
-	if event == "pull_request" {
+	if event == "pull_request" && p.Action == "opened" {
 		made = p.PullRequest
 	}
-	if s := made.Via.Slug; s != "" && !(event == "pull_request" && p.Action != "opened") {
+	if s := made.Via.Slug; s != "" {
 		set("via", s+"[bot]")
+	}
+	if t, err := time.Parse(time.RFC3339, first(made.Submitted, made.Created)); err == nil {
+		// When it was written, which one delivered long after still says.
+		set("said_at", t.UTC().Format(time.RFC3339))
 	}
 	if sec, err := strconv.ParseInt(string(p.Repository.PushedAt), 10, 64); err == nil && event == "push" {
 		// When GitHub took the push, which a delivery that failed and was
@@ -144,12 +150,15 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 		// is the job somebody left running in their name.
 		follows = p.Action != "requested"
 		set("trigger", p.WorkflowRun.Event)
-		if again := p.WorkflowRun; again.Attempt > 1 && again.Triggering.Login != "" {
-			// Every message about the attempt says the same one act.
-			follows, actor, p.Sender = false, again.Triggering.Login, again.Triggering
-			set("same_act", fmt.Sprintf("run %s attempt %d", again.ID, again.Attempt))
-			if t, err := time.Parse(time.RFC3339, again.Started); err == nil && t.Before(at) {
-				set("acted_at", t.UTC().Format(time.RFC3339))
+		run := p.WorkflowRun
+		began, err := time.Parse(time.RFC3339, run.Started)
+		if run.Triggering.Login != "" && (run.Attempt > 1 || err == nil) {
+			// Every message about the attempt says the same one act, so one
+			// that is lost is made up for by the next.
+			follows, actor, p.Sender = false, run.Triggering.Login, run.Triggering
+			set("same_act", fmt.Sprintf("run %s attempt %d", run.ID, max(run.Attempt, 1)))
+			if err == nil && began.Before(at) {
+				set("acted_at", began.UTC().Format(time.RFC3339))
 			}
 		}
 	case "workflow_job":
@@ -204,9 +213,12 @@ type appRun struct {
 	} `json:"app"`
 }
 
-// viaApp is a thing that says which app made it with a person's token.
+// viaApp is a thing somebody wrote, that says when, and which app made it
+// with their token.
 type viaApp struct {
-	Via slug `json:"performed_via_github_app"`
+	Via       slug   `json:"performed_via_github_app"`
+	Created   string `json:"created_at"`
+	Submitted string `json:"submitted_at"`
 }
 
 func first(in ...string) string {

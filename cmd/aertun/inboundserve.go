@@ -909,7 +909,7 @@ func (s *inboundServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, done, code, err := s.body(w, r, limit)
 	defer done()
 	if err != nil {
-		if f.Kind == inbound.Webhook || f.Kind == inbound.GitHub {
+		if f.Kind == inbound.Webhook || f.Kind == inbound.GitHub || f.Kind == inbound.Okta {
 			s.brokeOff(f, err.Error()+", before it could be checked who sent it")
 		}
 		http.Error(w, err.Error(), code)
