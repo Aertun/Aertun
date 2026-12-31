@@ -53,6 +53,8 @@ type stopBench struct {
 	filed bool
 	// hookOn is what GitHub says its webhook is set on, when it says.
 	hookOn string
+	// log is what this program's own log says besides.
+	log []audit.Record
 }
 
 // told is one record and when it reached this program.
@@ -253,8 +255,6 @@ const (
 	backupARN  = "arn:aws:iam::" + benchAccount + ":user/backup"
 	deployARN  = "arn:aws:sts::" + benchAccount + ":assumed-role/deploy/s"
 	benchKube  = "kubernetes:system:serviceaccount:a:bot"
-	danaDev    = "arn:aws:sts::" + benchAccount + ":assumed-role/AWSReservedSSO_Dev_1a2b/dana@acme.example"
-	danaAdmin  = "arn:aws:sts::" + benchAccount + ":assumed-role/AWSReservedSSO_Admin_3c4d/dana@acme.example"
 	serviceKey = "ACCAEXAMPLE1"
 )
 
@@ -308,6 +308,12 @@ func (b *stopBench) arrive() {
 	}
 	if err := deadLetters(b.root).Begin(b.now.AddDate(-1, 0, 0)); err != nil {
 		b.t.Fatal(err)
+	}
+	for _, r := range b.log {
+		r.Principal, r.Kind, r.Verified = "bench", audit.KindService, true
+		if err := recordE(b.root, r); err != nil {
+			b.t.Fatal(err)
+		}
 	}
 	for name, docs := range b.docs {
 		src, err := findSource(b.root, name)
@@ -989,6 +995,30 @@ var stops = []struct {
 		b.aws(b.revoked.Add(24*time.Hour), otherARN, "AKIAOTHER", noARN)
 		b.aws(b.now.Add(-time.Hour), otherARN, "AKIAOTHER", noARN)
 	}},
+	{"deliveries taken and lost, of a feed since removed", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.log = []audit.Record{{Action: "inbound.dropped", Resource: "/feeds/gone", Outcome: audit.Failure,
+			Detail: map[string]string{"source": githubSource, "records": "3", "why": "its store failed for 1h"}}}
+	}},
+	{"deliveries 0.2.1 took and lost, of a feed since removed", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.log = []audit.Record{{Action: "inbound.dropped", Resource: "/feeds/gone", Outcome: audit.Failure,
+			Detail: map[string]string{"feed": "gone", "records": "3", "why": "its store failed for 1h"}}}
+	}},
+	{"a read that may have missed records", []string{"okta:00u1"}, unsure, func(b *stopBench) {
+		b.every(func(at time.Time) { b.okta(at, "00u9", "user.session.start", "SUCCESS", "") })
+		b.okta(b.revoked.Add(-time.Hour), "00u1", "user.session.start", "SUCCESS", "")
+		b.log = []audit.Record{{Action: "collect.run", Resource: "/collect/okta/system", Outcome: audit.Success,
+			Detail: map[string]string{"gap": "every record returned was new"}}}
+	}},
+	{"a read cut short and a whole one after it", []string{"okta:00u1"}, yes, func(b *stopBench) {
+		b.every(func(at time.Time) { b.okta(at, "00u9", "user.session.start", "SUCCESS", "") })
+		b.okta(b.revoked.Add(-time.Hour), "00u1", "user.session.start", "SUCCESS", "")
+		b.log = []audit.Record{{Action: "collect.run", Resource: "/collect/okta/system", Outcome: audit.Success,
+			Detail: map[string]string{"cut": "the read stopped at a limit"}}}
+	}},
 	{"nobody had seen it", []string{benchUser}, unsure, func(b *stopBench) { b.busy(b.now) }},
 	{"one of two names never seen", []string{benchUser, "aws:arn:aws:iam::" + benchAccount + ":user/triage-old"}, unsigned,
 		func(b *stopBench) {
@@ -1009,6 +1039,10 @@ func TestStopBench(t *testing.T) {
 				docs: map[string][]told{}}
 			b.revoked = now.Add(-4*time.Hour - time.Duration(b.rng.IntN(50))*time.Minute)
 			c.tell(b)
+			if len(b.log) > 0 {
+				// The log is not to be read by the next case.
+				b.root = reconcileSite(t)
+			}
 			b.arrive()
 			_ = os.Remove(at)
 			args := []string{"revocation", "--key", key, "--public-key", pub, "--out", at,
@@ -1017,7 +1051,7 @@ func TestStopBench(t *testing.T) {
 				args = append(args, "--identity", id)
 			}
 			args = append(args, b.args...)
-			err := cmdProof(root, args)
+			err := cmdProof(b.root, args)
 			got, why := unsigned, fmt.Sprint(err)
 			if _, serr := os.Stat(at); serr == nil {
 				st := readStatement(t, at, pub)

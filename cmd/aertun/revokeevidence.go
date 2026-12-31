@@ -102,8 +102,9 @@ type revokeEvidence struct {
 	sessions map[string][]opening
 	// oldest is the first record held of one of the identities' systems.
 	oldest time.Time
-	// hints are what the operator can do about what is unclear.
-	hints []string
+	// hints are what the operator can do about what is unclear, and notes
+	// what they should know whatever the verdict.
+	hints, notes []string
 }
 
 func (g *revokeEvidence) hint(format string, a ...any) {
@@ -175,6 +176,13 @@ func gather(root string, win revoke.Window, watched []string, events []audit.Eve
 		// The store's copies of this program's own log are read from the
 		// log itself, verified, and not counted twice.
 		if e.Source == SelfSource || e.Source == AgentSource {
+			return nil
+		}
+		if strings.HasPrefix(e.Source, "feed/") && !strings.HasPrefix(e.Raw["type"], "session-established") &&
+			!strings.HasPrefix(e.Raw["type"], "session-presented") {
+			// A shared signal names who it is about, and only these two say
+			// that they did something: that their sessions were ended is no
+			// act of theirs.
 			return nil
 		}
 		actor := ""
@@ -401,8 +409,12 @@ func (g *revokeEvidence) samePerson(e telemetry.Event, actor string) {
 	}
 	for _, id := range g.watched {
 		if r, w, ok := ssoSession(id); ok && w == who && r != role {
-			g.hint("the same person was at work at %s as %s: name that too, if it is the person who was stopped",
-				e.Time.Format(time.RFC3339), actor)
+			// Taking one role from somebody is no reason to doubt that it
+			// is gone, and stopping the person is not shown by it.
+			if s := "the same person has been at work since as " + actor + ", which this does not cover: name that " +
+				"too, if it is the person who was stopped"; !slices.Contains(g.notes, s) {
+				g.notes = append(g.notes, s)
+			}
 		}
 	}
 }
@@ -969,6 +981,7 @@ func (g *revokeEvidence) unread(root string, win revoke.Window, events []audit.E
 	if err := g.givenUp(root, win.From(), events, wa); err != nil {
 		return err
 	}
+	g.skipped(win.From(), events, wa)
 	sources, err := held.Sources()
 	if err != nil {
 		return err
@@ -1046,13 +1059,49 @@ func (g *revokeEvidence) givenUp(root string, from time.Time, events []audit.Eve
 		if e.Action != "inbound.dropped" || err != nil || at.Before(from) {
 			continue
 		}
-		f, ok := feeds[strings.TrimPrefix(e.Resource, "/feeds/")]
-		if source := feedSource(f); ok && g.theirs(source) {
+		name := strings.TrimPrefix(e.Resource, "/feeds/")
+		source := e.Detail["source"]
+		if source == "" {
+			source = feedSource(feeds[name])
+		}
+		if w := g.witnesses(); source == "" && len(w) > 0 {
+			// Of a feed since removed, by a version that did not say which
+			// system it was: it may have been this one's.
+			source = w[0]
+		}
+		if g.theirs(source) {
 			n, _ := strconv.Atoi(e.Detail["records"])
 			wa.Unclear(source, max(n, 1))
+			g.hint("the feed %s took deliveries it could not store at %s, and what they said is lost: %s",
+				name, e.At, e.Detail["why"])
 		}
 	}
 	return nil
+}
+
+// skipped marks the reads of a source that may have missed records: one that
+// says it may have, and one that stopped at a limit with no whole read since.
+func (g *revokeEvidence) skipped(from time.Time, events []audit.Event, wa *revoke.Watch) {
+	cut := map[string]string{}
+	for _, e := range events {
+		name, ok := strings.CutPrefix(e.Resource, "/collect/")
+		at, err := time.Parse(time.RFC3339Nano, e.At)
+		if !ok || err != nil || e.Action != "collect.run" || e.Outcome != audit.Success || !g.theirs(name) {
+			continue
+		}
+		delete(cut, name)
+		if e.Detail["cut"] != "" {
+			cut[name] = e.At
+		}
+		if e.Detail["gap"] != "" && !at.Before(from) {
+			wa.Unclear(name, 1)
+			g.hint("the read of %s at %s may have missed records: read it more often", name, e.At)
+		}
+	}
+	for name, at := range cut {
+		wa.Unclear(name, 1)
+		g.hint("the read of %s at %s stopped at a limit and none has been whole since: collect it again", name, at)
+	}
 }
 
 // countedOnly marks what was turned away before such records were kept, when

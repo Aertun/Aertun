@@ -113,8 +113,8 @@ the verdict is refuted, and only proven passes
 work was still being heard the whole time, so silence means it stopped and not
 that nobody was listening. Whatever cannot be told — a log that went quiet, a
 record nobody could read, a session into an account that is not collected — makes
-it "inconclusive", with what would settle it. The program is held to a bench of
-more than seventy stops whose truth is known, each asked three times with the
+it "inconclusive", and the answer says which. The program is held to a bench of
+more than a hundred stops whose truth is known, each asked three times with the
 records in another order; one wrong "proven" fails the build.
 
 It works on what you already have: an agent disabled with Aertun's own kill

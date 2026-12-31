@@ -93,10 +93,11 @@ func mountOAuthAS(mux *http.ServeMux, root string, cfg *config.Config, addr stri
 		Resource: origin + "/mcp",
 		// The person reading the consent page is in the console: it draws
 		// the console's wordmark, from the console's own template.
-		Brand:    srv.Lockup(),
-		Icon:     admin.SignedOutIcon(),
-		Consents: consentStore(root),
-		Agents:   agentStore(root),
+		Brand:     srv.Lockup(),
+		Icon:      admin.SignedOutIcon(),
+		SourceURL: admin.SourceURL,
+		Consents:  consentStore(root),
+		Agents:    agentStore(root),
 		// The person approving is the person signed in to the console: the
 		// session, two factors, held to the same rules requireAuth holds —
 		// decided by the console's own machinery (admin.Server.Session),

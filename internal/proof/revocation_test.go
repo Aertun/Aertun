@@ -6,6 +6,7 @@ package proof
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -327,5 +328,51 @@ func TestUsesBeyondTheCapAreCounted(t *testing.T) {
 	if len(st.Predicate.Checks[1].Failures) != MaxFailures ||
 		!strings.Contains(st.Predicate.Checks[1].Detail, "7 more not listed") {
 		t.Errorf("%+v", st.Predicate.Checks[1])
+	}
+}
+
+// A source that does not say a count is not one with none, and a statement
+// is of the version its verifier has.
+func TestARevocationSaysEveryCount(t *testing.T) {
+	st, err := ProveRevocation(revInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"seen_before", "uses", "refused", "quiet_stretches"} {
+		cut := regexp.MustCompile(`"`+field+`":\d+,?`).ReplaceAllString(string(b), "")
+		cut = strings.ReplaceAll(cut, ",}", "}")
+		if err := json.Unmarshal([]byte(cut), new(Statement)); err == nil || !strings.Contains(err.Error(), field) {
+			t.Errorf("without %s: %v", field, err)
+		}
+	}
+	if err := json.Unmarshal([]byte(strings.Replace(string(b), `"uses":0`, `"uses":0,"usess":1`, 1)), new(Statement)); err == nil {
+		t.Error("a count of another name was read")
+	}
+	st.Predicate.Verifier.Version = "1"
+	if st.Validate() == nil {
+		t.Error("a proof of version 2 by version 1 was read")
+	}
+	in := revInput()
+	in.Sources[0].Complete = true
+	if _, err := ProveRevocation(in); err == nil {
+		t.Error("a log of another system was called complete")
+	}
+}
+
+// A sign-in to the console is said to be there, and asked nothing.
+func TestARevocationSaysWhereOnlyASignInWas(t *testing.T) {
+	in := revInput()
+	in.Sources = append(in.Sources, RevocationSource{Source: "aws/cloudtrail/1/eu-north-1", SignIns: 2, Quiet: 24})
+	st, err := ProveRevocation(in)
+	if err != nil || st.Predicate.Verdict != Proven {
+		t.Fatalf("%v %+v", err, st)
+	}
+	if !strings.Contains(st.Predicate.Claim, "but where all that was seen is a sign-in") ||
+		!strings.Contains(st.Predicate.Checks[2].Detail, "recorded 2 sign-in(s) to the console") {
+		t.Errorf("%s\n%s", st.Predicate.Claim, st.Predicate.Checks[2].Detail)
 	}
 }

@@ -305,10 +305,20 @@ func proofRevocation(root string, args []string) error {
 			w.Human("%s\n", describe(st))
 		}
 	}
+	for _, n := range seen.notes {
+		fmt.Fprintf(os.Stderr, "  note: %s\n", n)
+	}
 	if st.Predicate.Verdict == proof.Inconclusive {
 		if at, ok := seen.endingAt(root, win, events, in); ok && *untilAt == "" {
 			seen.hint("every source was still being heard at %s: --until %s covers the time up to then",
 				at.Format(time.RFC3339), at.Format(time.RFC3339))
+		} else {
+			for _, s := range ev.Sources {
+				if s.Quiet > 0 && s.Before+s.Grace > 0 && !s.Complete && !s.Account {
+					seen.hint("%s delivered nothing in %d of %d stretches of %s: look why, or, if it is often that "+
+						"quiet, ask with a longer --stretch", s.Source, s.Quiet, ev.Stretches, *stretch)
+				}
+			}
 		}
 		for _, h := range seen.hints {
 			fmt.Fprintf(os.Stderr, "  to settle it: %s\n", h)
