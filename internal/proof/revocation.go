@@ -97,7 +97,7 @@ const (
 	MinRevocationStretch  = time.Minute
 	MaxRevocationStretch  = 24 * time.Hour
 	// MaxRevocationSources bounds the sources one proof lists.
-	MaxRevocationSources = 64
+	MaxRevocationSources = 256
 	// MaxRevocationIdentities bounds the identities one proof matches on.
 	MaxRevocationIdentities = 16
 )

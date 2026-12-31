@@ -30,6 +30,7 @@ func TestWhoAGitHubDeliverySaysActed(t *testing.T) {
 		{"deployment", `{"action":"created","deployment":{},"workflow_run":null` + from, "Dana", ""},
 		{"deployment", `{"action":"created","deployment":{},"workflow_run":{"event":"push"}` + from, "", "Dana"},
 		{"deployment_review", `{"action":"requested","reviewers":[],"workflow_run":{"event":"push"}` + from, "", "Dana"},
+		{"deployment", `{"action":"created","deployment":{},"workflow_run":{"id":9,"run_started_at":"2026-12-30T08:00:00Z","triggering_actor":{"login":"Eve","id":8}}` + from, "Eve", ""},
 		{"deployment_review", `{"action":"approved","reviewers":[],"workflow_run":{"event":"push"}` + from, "Dana", ""},
 		{"security_advisory", `{"action":"published"}`, "", ""},
 		// A header changed on the way: what was signed is not a job.

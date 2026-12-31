@@ -54,7 +54,7 @@ func Known() []Source {
 }
 
 // openSession is what a log of sign-ins leaves out.
-const openSession = "what is done in a session that was already open, or which of several tenants a record is from"
+const openSession = "what is done in a session that was already open, or, as it is kept here, which of several tenants a record is from"
 
 // cloudTrail is AWS's API audit trail.
 func cloudTrail() Source {

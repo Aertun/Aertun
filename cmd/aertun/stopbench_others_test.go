@@ -335,6 +335,20 @@ var stopsByOthers = []stop{
 			b.github(b.revoked.Add(time.Duration(i*12-1)*time.Minute), "workflow_run", "triage-bot", run(action, "push", b.revoked.Add(-time.Minute)))
 		}
 	}},
+	{"deployments by a run it began before the stop", []string{"github:triage-bot"}, yes, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		for i, event := range []string{"deployment_review", "deployment", "deployment_status"} {
+			b.github(b.revoked.Add(time.Duration(20+i)*time.Minute), event, "triage-bot", run("requested", "push", b.revoked.Add(-time.Minute)),
+				func(p map[string]any) { p[event], p["reviewers"] = map[string]any{}, []any{} })
+		}
+	}},
+	{"a run it began after the stop, of which only a deployment arrived", []string{"github:triage-bot"}, no, func(b *stopBench) {
+		b.busyGitHub(b.now)
+		b.github(b.revoked.Add(-time.Hour), "push", "triage-bot")
+		b.github(b.revoked.Add(130*time.Minute), "deployment", "triage-bot", run("created", "push", b.revoked.Add(119*time.Minute)),
+			func(p map[string]any) { p["deployment"] = map[string]any{} })
+	}},
 	{"a run set off by the end of one it began before the stop", []string{"github:triage-bot"}, unsure, func(b *stopBench) {
 		b.busyGitHub(b.now)
 		b.github(b.revoked.Add(-2*time.Minute), "push", "triage-bot")

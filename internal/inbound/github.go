@@ -133,6 +133,8 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 	set("what", what)
 
 	actor, follows := p.Sender.Login, false
+	run := p.WorkflowRun
+	ofRun := false
 	switch event {
 	case "check_run":
 		// Only an app writes a check, whoever's commit it is about; asking
@@ -145,24 +147,10 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 	case "check_suite":
 		follows = p.Action != "rerequested" && p.CheckSuite != nil
 	case "workflow_run":
-		if p.WorkflowRun == nil {
-			break
-		}
 		// A run being asked for is the act, and one asked for by the clock
 		// is the job somebody left running in their name.
-		follows = p.Action != "requested"
-		set("trigger", p.WorkflowRun.Event)
-		run := p.WorkflowRun
-		began, err := time.Parse(time.RFC3339, run.Started)
-		if run.Triggering.Login != "" && (run.Attempt > 1 || err == nil) {
-			// Every message about the attempt says the same one act, so one
-			// that is lost is made up for by the next.
-			follows, actor, p.Sender = false, run.Triggering.Login, run.Triggering
-			set("same_act", fmt.Sprintf("run %s attempt %d", run.ID, max(run.Attempt, 1)))
-			if err == nil && began.Before(at) {
-				set("acted_at", began.UTC().Format(time.RFC3339))
-			}
-		}
+		ofRun = run != nil
+		follows = ofRun && p.Action != "requested"
 	case "workflow_job":
 		follows = p.WorkflowJob != nil
 		if j := p.WorkflowJob; j != nil && j.Attempt > 1 {
@@ -173,12 +161,28 @@ func GitHubRecord(h http.Header, body []byte, at time.Time) (map[string]any, err
 	case "page_build":
 		follows = p.Build != nil
 	case "deployment":
-		follows = p.WorkflowRun != nil && p.Deployed != nil
+		ofRun = run != nil && p.Deployed != nil
+		follows = ofRun
 	case "deployment_status":
-		follows = p.WorkflowRun != nil && p.Deployment != nil
+		ofRun = run != nil && p.Deployment != nil
+		follows = ofRun
 	case "deployment_review":
 		// A run asks for one on its way. Giving it is a person's act.
-		follows = p.WorkflowRun != nil && p.Reviewers != nil && p.Action == "requested"
+		ofRun = run != nil && p.Reviewers != nil && p.Action == "requested"
+		follows = ofRun
+	}
+	if ofRun {
+		set("trigger", run.Event)
+		began, err := time.Parse(time.RFC3339, run.Started)
+		if run.Triggering.Login != "" && (run.Attempt > 1 || err == nil) {
+			// Every message about the attempt says the same one act, so one
+			// that is lost is made up for by the next.
+			follows, actor, p.Sender = false, run.Triggering.Login, run.Triggering
+			set("same_act", fmt.Sprintf("run %s attempt %d", run.ID, max(run.Attempt, 1)))
+			if err == nil && began.Before(at) {
+				set("acted_at", began.UTC().Format(time.RFC3339))
+			}
+		}
 	}
 	if follows {
 		set("follows", actor)

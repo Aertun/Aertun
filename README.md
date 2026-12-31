@@ -113,8 +113,8 @@ the verdict is refuted, and only proven passes
 work was still being heard the whole time, so silence means it stopped and not
 that nobody was listening. (Each AWS region, GitHub organization, Google Cloud
 project and Azure subscription is held to that by itself. Records of Kubernetes
-and of sign-in systems do not say which cluster or tenant they are from, so two
-of those count as one.) What the records here leave open — a log that went
+and of sign-in systems are kept without the cluster or tenant they are from, so
+two of those count as one.) What the records here leave open — a log that went
 quiet, a record nobody could read, a session into an account that is not
 collected — makes it "inconclusive", and the answer says which. It says too what
 each log never records, such as reads of the data itself or what is typed in a
