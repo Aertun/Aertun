@@ -136,11 +136,7 @@ func cmdServe(root string, args []string) error {
 		return saveTokens(root, t)
 	}
 	srv.Audit = func(action, resource string, detail map[string]string) {
-		record(root, audit.Record{
-			Action: action, Resource: resource, Outcome: audit.Success,
-			Principal: detail["by"], Kind: audit.KindHuman, Verified: true,
-			Detail: detail,
-		})
+		record(root, consoleRecord(action, resource, detail))
 	}
 	// The proving ground's operations, the same ones the command line and
 	// the agent interface run; its record fails when it cannot be written,
@@ -635,4 +631,22 @@ func cmdServe(root string, args []string) error {
 // upkeepJobs is everything the server does on its timer.
 func upkeepJobs(root string) []upkeep.Job {
 	return []upkeep.Job{estateJob(root), collectJob(root), detectJob(root)}
+}
+
+// consoleRecord is what the console's pages record: what a signed-in person
+// did, named under "by", or what was refused to somebody who had not shown
+// who they are — an account locked, a sign-in link that names nothing, a
+// refused single sign-on. The log takes no record without a principal, so
+// those are recorded under where they came from, as auth.failures is.
+func consoleRecord(action, resource string, detail map[string]string) audit.Record {
+	r := audit.Record{
+		Action: action, Resource: resource, Outcome: audit.Success,
+		Principal: detail["by"], Kind: audit.KindHuman, Verified: true,
+		Detail: detail,
+	}
+	if r.Principal == "" {
+		r.Principal, r.Kind = firstNonEmpty(detail["source"], "unknown"), audit.KindUnknown
+		r.Outcome, r.Verified = audit.Denied, false
+	}
+	return r
 }

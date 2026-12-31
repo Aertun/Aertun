@@ -104,6 +104,13 @@ Version 0.2.2
   CloudTrail records without an ARN, are stored under the name it does give
   rather than turned away.
 
+* Security: what the console refuses to somebody who has not shown who they
+  are is in the audit log.  An account locked after repeated failures, a
+  sign-in link that names nothing and a refused SAML sign-in were turned
+  away as they should be, and the log took no record of them, because they
+  name nobody; it is now written under where they came from.  Until the next
+  record was written, the log was also reported as one that could not be.
+
 * Security: an address is no longer written to the audit log with the
   credentials it can hold.  A setting that is an address
   (`siem.stream.url`, `ssf.transmit.receivers`, `admin.base_url`) is

@@ -832,11 +832,14 @@ func adminPolicy(frameAncestors string) string {
 
 // MaxRequestBody caps a POST. Without a limit a single request can make the
 // process allocate until it dies, which needs no credential and no cleverness.
+//
+// A feed is left to its own limit: its senders send more than a form does,
+// and it says which kind may send how much before it reads any of it.
 const MaxRequestBody = 2 << 20 // 2 MiB
 
 func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		if r.Method != http.MethodPost && r.Method != http.MethodPut || strings.HasPrefix(r.URL.Path, "/feeds/") {
 			next.ServeHTTP(w, r)
 			return
 		}
