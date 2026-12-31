@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Rashik Adhikari
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Built by verifiers/pack.sh, which copies this directory beside the
 # repository's LICENSE and NOTICE and builds from the copy. The package
@@ -15,7 +15,7 @@ name = "aertun-verify"
 version = "0.3.0"
 description = "A verifier for the Aertun Evidence Protocol, version 1, in Python's standard library"
 readme = "README.md"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Rashik Adhikari" }]
 requires-python = ">=3.10"

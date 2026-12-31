@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package referee reads a vulnerability report — usually one a model wrote —
 // and the source it is about, and says which of its static claims hold: the

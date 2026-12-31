@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //
 // Tests for aertun_verify.ts: each primitive held to a published vector or
 // to the Go implementation's own output, and every way a statement can be

@@ -1,5 +1,5 @@
 {{/* SPDX-FileCopyrightText: 2026 Rashik Adhikari */}}
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-only */}}
 Aertun is starting as {{ .Release.Name }}-0 in {{ .Release.Namespace }}.
 
 Claim the store once; it prints a one-time link that adds your passkey:

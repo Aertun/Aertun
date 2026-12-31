@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package aep is the Aertun Evidence Protocol, version 1: a profile of
 // SCITT (RFC 9943) in which every party that sees an AI agent's action says

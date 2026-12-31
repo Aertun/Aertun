@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Rashik Adhikari
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Wazuh to Aertun: send one alert to an Aertun webhook feed.
 
 Wazuh's integrator runs this once for each alert its <integration> block

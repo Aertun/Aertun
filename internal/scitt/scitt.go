@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package scitt writes and reads SCITT signed statements (RFC 9943) and the
 // COSE receipts (RFC 9942) a transparency log issues for them.

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package vectors carries the recall certificate's version 1 test vectors
 // in the binary, so `aertun conform` checks a verifier without a copy of

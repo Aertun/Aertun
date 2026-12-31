@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Rashik Adhikari
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Check an Aertun proof with nothing of Aertun's.
 
     python3 scripts/verifyproof/verify.py PROOF.json PUBLIC-KEY.json

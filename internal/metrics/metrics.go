@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package metrics is the program's own telemetry, in the Prometheus text
 // exposition format (version 0.0.4), written by hand.

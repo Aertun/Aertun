@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package cose signs and verifies COSE_Sign1 messages (RFC 9052) with the
 // two algorithms this program holds keys for: Ed25519 (RFC 9864, -19) and

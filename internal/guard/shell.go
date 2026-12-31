@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package guard decides what a coding agent's tool call can be taken back
 // from, and keeps what it needs to take it back: irredux's guard

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package cbor is the subset of CBOR (RFC 8949) that COSE and SCITT use,
 // written out so the format the evidence protocol rests on carries no

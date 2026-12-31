@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package dual keeps the privileged changes that wait for a second
 // administrator (NIST SP 800-53 AC-5, CM-5(4) and AU-9(5): dual

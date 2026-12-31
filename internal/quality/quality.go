@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package quality keeps a ledger of how each source's data arrives, a day
 // at a time, and judges each day against the source's own recent past.

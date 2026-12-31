@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package benign keeps an estate's weird-but-benign sessions: real activity
 // a person has vouched for, captured from the event store, sanitised, and

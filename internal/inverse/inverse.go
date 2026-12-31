@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package inverse is how an MCP tool's call is undone: a spec per server
 // saying, for each tool, how completely it can be undone, what to read

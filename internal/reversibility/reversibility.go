@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package reversibility is a signed index of what makes undo trustworthy
 // across deployments: inverse specs (how a server's tools are undone),

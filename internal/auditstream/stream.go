@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package auditstream pushes the audit log out as it is written, to a SIEM
 // that keeps it where aertun cannot reach (NIST SP 800-53 AU-4(1), AU-9(2)).

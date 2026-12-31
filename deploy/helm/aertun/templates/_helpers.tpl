@@ -1,5 +1,5 @@
 {{/* SPDX-FileCopyrightText: 2026 Rashik Adhikari */}}
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-only */}}
 {{- define "aertun.labels" -}}
 app.kubernetes.io/name: aertun
 app.kubernetes.io/instance: {{ .Release.Name }}

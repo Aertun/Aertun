@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package calib fits the threshold an analyst's answers must clear, on what
 // people ruled, and certifies it in a signed statement that expires.

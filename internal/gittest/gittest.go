@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package gittest runs the git on PATH for tests, cut off from the
 // machine's own git configuration and hooks. Tests only: nothing else

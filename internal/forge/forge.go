@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package forge turns the AI analyst's past work into training episodes
 // somebody else can rely on: what the model was shown, what it answered,

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package extmcp is agentgateway's ExtMCP protocol as Aertun answers it:
 // the external policy server agentgateway's mcpGuardrails calls for an MCP

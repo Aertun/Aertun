@@ -10,7 +10,7 @@
     "url": "git+https://github.com/Aertun/Aertun.git",
     "directory": "verifiers/typescript"
   },
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only",
   "author": "Rashik Adhikari",
   "type": "module",
   "exports": {

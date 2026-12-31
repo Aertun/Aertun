@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //
 // A verifier for the Aertun Evidence Protocol, version 1, in TypeScript on
 // Node.js 24.8 or later, with nothing installed: node:crypto supplies SHA-256,

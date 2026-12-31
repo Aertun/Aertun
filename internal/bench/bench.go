@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Rashik Adhikari
 //
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package bench is aertunbench v0: the open benchmark of agentic-SOC
 // accuracy, beginning with the number no vendor publishes — how often the
