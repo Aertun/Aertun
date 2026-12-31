@@ -20,9 +20,9 @@ Version 0.2.3
 
   which reads the ninety days the store keeps unless told otherwise.  It opens
   the findings nobody has, opens again those marked fixed that had come back,
-  and starts no automation for either.  When what it opened happens again, an
-  automation starts, unless a person has judged it benign or accepted it by
-  then.  A rule added since then reads those days for the first time, and may
+  and starts no automation for either.  When a finding it opened for the first
+  time happens again, an automation starts, unless a person has triaged it,
+  accepted it or judged it benign by then.  A rule added since then reads those days for the first time, and may
   open findings of its own.
 
 * What a newly added threat indicator finds in the past starts an automation

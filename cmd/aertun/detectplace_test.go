@@ -739,6 +739,82 @@ func TestADeviceWhoseClockIsAheadIsCorrelatedWhenItIsStoredLate(t *testing.T) {
 	}
 }
 
+// A source is connected with days of history, beside a rule that looks for
+// few events and so waits as long as the slowest source. What it says of
+// those days is decided once the store waits no longer.
+func TestARuleThatWaitsDecidesTheHistoryOfANewSource(t *testing.T) {
+	root, rules := corrSite(t, nil)
+	if err := os.WriteFile(filepath.Join(rules, "quiet.yml"), []byte(strings.NewReplacer(
+		"corr.privileged-spray", "corr.quiet", "gte: 5", "lt: 2").Replace(sprayCorrelation)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	quick := func(n int, from time.Time) {
+		t.Helper()
+		var out []labelled
+		for i := range n {
+			at := from.Add(time.Duration(i) * time.Millisecond)
+			e := signIn("okta/system", "busy", telemetry.DispositionFailed, "sign-in failed", at)
+			e.Received = at.Add(time.Second)
+			out = append(out, labelled{"busy", true, e})
+		}
+		appendEvents(t, root, out)
+		runRules(t, root, rules)
+	}
+	quick(200, now.Add(-20*time.Minute))
+	var history []labelled
+	for i := range 36 {
+		history = append(history, failures(fmt.Sprintf("admin-%02d", i), now.Add(-74*time.Hour+time.Duration(i)*2*time.Hour), 1)...)
+	}
+	appendEvents(t, root, arrived(now, history))
+	runRules(t, root, rules)
+	quick(6000, now.Add(-10*time.Minute))
+	runRules(t, root, rules)
+	found := map[string]int{}
+	for _, f := range queue(t, root) {
+		if f.Source == "corr.quiet" {
+			found[f.Entity.Value] = f.Seen
+		}
+	}
+	for i := range 36 {
+		if who := fmt.Sprintf("admin-%02d", i); found[who] != 1 {
+			t.Errorf("the one failure of %s is found %d times", who, found[who])
+		}
+	}
+}
+
+// A file of events that were all read is deleted by hand, or by a clean-up
+// that was cut off before the index was written. Nothing in it is wanted.
+func TestAReadFileThatIsGoneStopsNoRun(t *testing.T) {
+	root, rules := siemSite(t, failures("admin-old", closedWindow(), 3))
+	runRules(t, root, rules)
+	sp, err := openSpool(root, spool.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := sp.Segments()[0].Name
+	if err := sp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	appendEvents(t, root, failures("admin-mid", time.Now().UTC().Add(-3*time.Minute), 1))
+	runRules(t, root, rules)
+	if err := os.Remove(filepath.Join(spoolDir(root), old)); err != nil {
+		t.Fatal(err)
+	}
+	appendEvents(t, root, failures("admin-new", time.Now().UTC().Add(-2*time.Minute), 1))
+	for range 2 {
+		if _, err := pass(t, root, rules, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := timesSeen(t, root, rule, "admin-new"); n != 1 {
+		t.Errorf("what was stored afterwards is found %d times", n)
+	}
+	if n := timesSeen(t, root, rule, "admin-old"); n != 3 {
+		t.Errorf("what was in it is counted %d times", n)
+	}
+}
+
 // A window of weeks ago that looking back opened stays old news.
 func TestAnOldWindowStartsNoAutomationWhenASlowSourceIsConnected(t *testing.T) {
 	root, rules := corrSite(t, nil)
@@ -908,5 +984,68 @@ func TestARunWritesDownWhatCameTooLate(t *testing.T) {
 	}
 	if last != "3" {
 		t.Errorf("the run says that %q events came too late, not 3", last)
+	}
+}
+
+// The same with a rule of each kind side by side, one that looks for many and
+// one that looks for few, and a source connected half-way that brings days of
+// history: every window of both, once.
+func TestRunsInBetweenFindTheHistoryOfANewSource(t *testing.T) {
+	for seed := range uint64(3) {
+		rnd := rand.New(rand.NewPCG(seed, 23))
+		now := time.Now().UTC()
+		made := func(n, minutes int, received func(at time.Time) time.Time) (out []labelled) {
+			for range n {
+				at := now.Add(-time.Duration(20+rnd.IntN(minutes)) * time.Minute)
+				out = append(out, arrived(received(at), failures(fmt.Sprintf("admin-%d", rnd.IntN(3)), at, 1+rnd.IntN(2)))...)
+			}
+			return out
+		}
+		soon := func(at time.Time) time.Time { return at.Add(time.Second) }
+		live := made(40, 8*60, soon)
+		history := made(60, 6*24*60, func(time.Time) time.Time { return now })
+		var quick []labelled
+		for i := range 6000 {
+			at := now.Add(-10*time.Minute + time.Duration(i)*time.Millisecond)
+			quick = append(quick, arrived(soon(at), failures("busy", at, 1))...)
+		}
+		run := func(batches ...[]labelled) (int, map[string]time.Time) {
+			root, rules := siemSite(t, nil)
+			put(t, rules+"/many.yml", strings.Replace(sprayCorrelation, "gte: 5", "gte: 2", 1))
+			put(t, rules+"/few.yml", strings.NewReplacer("corr.privileged-spray", "corr.quiet", "gte: 5", "lt: 2").Replace(sprayCorrelation))
+			for _, b := range append(batches, quick, nil) {
+				appendEvents(t, root, b)
+				if _, err := pass(t, root, rules, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reg, _, err := finding.Load(findingsPath(root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			counted := 0
+			for _, f := range queue(t, root) {
+				if strings.HasPrefix(f.Source, "corr.") {
+					counted += f.Seen
+				}
+			}
+			return counted, reg.Windows()
+		}
+		_, want := run(slices.Concat(live, history))
+		var many [][]labelled
+		for i := 0; i < len(live); i += 9 {
+			if many = append(many, live[i:min(i+9, len(live))]); i == 18 {
+				many = append(many, history)
+			}
+		}
+		counted, got := run(many...)
+		for w := range want {
+			if _, ok := got[w]; !ok {
+				t.Errorf("seed %d: %s was missed", seed, w)
+			}
+		}
+		if len(want) < 20 || counted != len(got) {
+			t.Errorf("seed %d: %d windows to find; %d found and counted %d times", seed, len(want), len(got), counted)
+		}
 	}
 }

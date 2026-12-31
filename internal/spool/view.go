@@ -121,20 +121,22 @@ func (v *View) Trust(m Mark) Mark {
 
 // endsLine reports whether a place in a segment is where its file ends, or
 // one of its lines. The file is asked and not the index, which does not know
-// of the lines a writer that was cut off left behind.
+// of the lines a writer that was cut off left behind. A file that cannot be
+// looked at says nothing against the place: were it wanted from its start, a
+// file that was read and then deleted would stop every run after it.
 func (s *Spool) endsLine(name string, at int64) bool {
 	f, err := os.Open(filepath.Join(s.dir, name))
 	if err != nil {
-		return false
+		return true
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil {
-		return false
+	if err != nil || at == st.Size() {
+		return true
 	}
 	var last [1]byte
 	_, err = f.ReadAt(last[:], at-1) // fails past its end
-	return err == nil && (at == st.Size() || last[0] == '\n')
+	return err == nil && last[0] == '\n'
 }
 
 // placed is an event and where it stands.

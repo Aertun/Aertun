@@ -164,6 +164,9 @@ type correlations struct {
 	// that began before it was decided by an earlier run, and is decided
 	// again only for an event that run did not have.
 	settled time.Time
+	// oldest is the earliest that was stored late, or where the last run had
+	// got to; zero on the first run.
+	oldest time.Time
 	// read is what of the store the last run of the correlations had, or nil
 	// when that is not known.
 	read spool.Mark
@@ -283,7 +286,7 @@ func prepareCorrelations(dir string, rules []detect.Rule,
 			}); err != nil {
 				return nil, err
 			}
-			c.from = oldest.Add(-2*c.span - time.Hour)
+			c.from, c.oldest = oldest.Add(-2*c.span-time.Hour), oldest
 		}
 	}
 	return c, nil
@@ -419,10 +422,15 @@ func (c *correlations) finish(root string, reg *finding.Register, view *spool.Vi
 			delete(raised, k)
 		}
 	}
-	// Forwards only. One place is kept for all of them, and the first rule to
-	// wait for a slow source would take the others back over windows they have
-	// decided and forgotten.
-	cursors[correlateCursor] = later(cursors[correlateCursor], c.watermark)
+	// Back only as far as what was stored late: a rule that waits longer has
+	// those windows still to decide. Not back to where it waits, for one place
+	// is kept for all of them, and the others would come over windows of weeks
+	// ago that they have decided and forgotten.
+	next := later(cursors[correlateCursor], c.watermark)
+	if late := later(c.oldest, c.watermark); !c.oldest.IsZero() && late.Before(next) {
+		next = late
+	}
+	cursors[correlateCursor] = next
 	reg.SetReadTo(correlateCursor, view.Mark())
 	reg.SetWindows(raised)
 	return c.run, nil

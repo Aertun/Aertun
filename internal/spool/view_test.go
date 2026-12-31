@@ -386,5 +386,12 @@ func TestAPlaceIsHeldAgainstTheFileItself(t *testing.T) {
 		if _, held := got["x.jsonl"]; held != c.trusted || got["gone.jsonl"] != 7 {
 			t.Errorf("%s: %v", c.name, got)
 		}
+		// A file that is gone speaks against no place in it.
+		if err := os.Remove(filepath.Join(s.dir, "x.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		if got := v.Trust(Mark{"x.jsonl": c.at}); got["x.jsonl"] != c.at {
+			t.Errorf("%s, once the file is gone: %v", c.name, got)
+		}
 	}
 }
